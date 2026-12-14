@@ -12,15 +12,21 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from datetime import datetime
 
+import requests
+from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from plugins.env_utils import get_http_proxy
+from plugins.env_utils import get_http_proxy, get_proxies
 from plugins.error_logger import log_error
+
+# Playwright Cookie JSON 中视为"Steam 相关"的域名关键字（用于转 Cookie 请求头）
+_STEAM_COOKIE_DOMAINS = ("steampowered.com", "steamcommunity.com")
 
 # 全局浏览器实例（模块级缓存，只启动一次）
 _playwright = None
@@ -57,6 +63,87 @@ def _get_cookie_file_path() -> str:
                 pass
     _cookie_file_path = value
     return _cookie_file_path
+
+
+def build_cookie_header(
+    cookies: list[dict],
+    domain_keywords: tuple[str, ...] = _STEAM_COOKIE_DOMAINS,
+) -> str:
+    """
+    将 Playwright cookie JSON（``list[dict]``）转换为 requests 用的 Cookie 请求头。
+
+    规则：
+    - name / value 必须为非空字符串，否则跳过；
+    - 只保留 ``domain``（小写，可带前缀 "."）命中任一关键字（子串匹配）的 cookie；
+      ``domain_keywords`` 为空时保留全部；
+    - 跳过已过期的 cookie（``expires`` 为正数且早于当前时间）；
+      ``expires`` 缺失 / -1 / 0 视为 session cookie，保留；
+    - 同名 cookie 去重，后者覆盖前者。
+
+    Returns:
+        str: 形如 ``"name1=value1; name2=value2"`` 的 Cookie 头；无可用项返回空串。
+    """
+    by_name: dict[str, str] = {}
+    now = time.time()
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        name = cookie.get("name")
+        value = cookie.get("value")
+        if not isinstance(name, str) or not name:
+            continue
+        if not isinstance(value, str) or not value:
+            continue
+        if domain_keywords:
+            domain = str(cookie.get("domain", "")).lower()
+            if not any(keyword in domain for keyword in domain_keywords):
+                continue
+        expires = cookie.get("expires")
+        if isinstance(expires, (int, float)) and not isinstance(expires, bool):
+            if expires > 0 and expires < now:
+                # 已过期
+                continue
+        by_name[name] = value
+    return "; ".join(f"{name}={value}" for name, value in by_name.items())
+
+
+def cookie_file_to_header(
+    rel_path: str | None = None,
+    domain_keywords: tuple[str, ...] = _STEAM_COOKIE_DOMAINS,
+) -> str:
+    """
+    读取 Playwright cookie JSON 文件并转换为 requests 用的 Cookie 请求头。
+
+    Args:
+        rel_path: Cookie 文件路径。相对路径按项目根目录解析，绝对路径按原样使用；
+                  为 None/空时使用 PLAYWRIGHT_COOKIE_FILE。
+        domain_keywords: 只保留 domain 命中这些关键字的 cookie（空表示全部）。
+
+    Returns:
+        str: Cookie 请求头；路径缺失 / 文件不存在 / JSON 非法 / 非数组时返回空串
+        （只记录错误日志，不抛异常）。
+    """
+    path = rel_path or _get_cookie_file_path()
+    if not path:
+        log_error("cookie_file_to_header", "未配置 Cookie 文件路径", exc_info=False)
+        return ""
+    fpath = path if os.path.isabs(path) else os.path.join(_project_root(), path)
+    if not os.path.isfile(fpath):
+        log_error("cookie_file_to_header", f"Cookie 文件不存在: {fpath}", exc_info=False)
+        return ""
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            cookies = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        log_error("cookie_file_to_header", f"读取/解析 Cookie 文件失败: {fpath} {e}")
+        return ""
+    if not isinstance(cookies, list):
+        log_error(
+            "cookie_file_to_header",
+            f"Cookie 文件格式错误：需要 JSON 数组，得到 {type(cookies).__name__}",
+        )
+        return ""
+    return build_cookie_header(cookies, domain_keywords)
 
 
 def get_headless() -> bool:
@@ -189,6 +276,10 @@ async def load_cookie_file(context) -> None:
 async def ensure_browser():
     """确保浏览器已启动（全局缓存，多次调用只启动一次）。"""
     global _playwright, _browser
+    if not is_playwright_enabled():
+        # 全局杀开关：禁用时绝不启动浏览器（create_context / create_page 也会因此返回 None）
+        print("[playwright] PLAYWRIGHT_ENABLED=false，跳过浏览器启动")
+        return False
     if _browser is not None:
         return True
     try:
@@ -524,6 +615,60 @@ async def _screenshot_first_visible(
     return None
 
 
+def _publisher_cover_fallback(url: str) -> bytes | None:
+    """
+    Playwright 禁用时，用 requests 抓取发行商页面并从游戏链接提取封面图。
+
+    解析页面中 ``/app/<appid>`` 链接，去重保序后最多取 5 个候选，
+    依次调用 Steam Store API 下载 header_image（``get_header_image_bytes``），
+    返回第一个成功的字节数据。
+
+    Returns:
+        bytes | None: 封面图字节，全部失败返回 None。
+    """
+    print("[screenshot] PLAYWRIGHT_ENABLED=false，改用 requests 抓取发行商页面封面")
+    try:
+        proxies = get_proxies()
+        headers = {
+            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/120.0.0.0 Safari/537.36"),
+        }
+        resp = requests.get(url, headers=headers, timeout=30, proxies=proxies,
+                            verify=not bool(proxies))
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        appids: list[str] = []
+        seen: set[str] = set()
+        for a in soup.select('a[href*="/app/"]'):
+            href = a.get("href")
+            if not isinstance(href, str):
+                continue
+            m = re.search(r"(?:app/)(\d+)", href)
+            if not m:
+                continue
+            appid = m.group(1)
+            if appid in seen:
+                continue
+            seen.add(appid)
+            appids.append(appid)
+            if len(appids) >= 5:
+                break
+
+        # 延迟导入避免循环依赖（steam_utils 也依赖 env_utils/error_logger）
+        from plugins.steam_utils import get_header_image_bytes
+        for appid in appids:
+            data = get_header_image_bytes(appid)
+            if data:
+                print(f"[screenshot] requests 封面回落命中: appid={appid}")
+                return data
+        return None
+    except Exception as e:
+        log_error("_publisher_cover_fallback", f"抓取发行商页面封面失败: {url} {e}")
+        return None
+
+
 async def take_publisher_screenshot(url: str) -> bytes | None:
     """
     Steam 发行商页面截图（游戏区）。
@@ -536,11 +681,12 @@ async def take_publisher_screenshot(url: str) -> bytes | None:
     并发安全 —— 每次调用创建独立 page。
 
     当 PLAYWRIGHT_ENABLED=false 时，跳过 Playwright，
-    返回 None（发行商页面无 API 回落）。
+    改用 requests 抓取发行商页面并从游戏链接提取封面图（``_publisher_cover_fallback``），
+    失败返回 None。
     """
     if not is_playwright_enabled():
-        print(f"[screenshot] PLAYWRIGHT_ENABLED=false，跳过发行商页面截图: {url}")
-        return None
+        # requests 回落含多次网络请求，放到线程里避免阻塞事件循环
+        return await asyncio.to_thread(_publisher_cover_fallback, url)
     if not await ensure_browser():
         return None
     page = await create_page(viewport_size={"width": 800, "height": 19200})
@@ -573,5 +719,6 @@ def publisher_screenshot_failure_message(title: str) -> str:
     与页面加载超时/结构变化导致的真实截图失败。
     """
     if not is_playwright_enabled():
-        return f"{title}\n⚠️ 截图功能已禁用（PLAYWRIGHT_ENABLED=false），请在配置中启用后重试"
+        return (f"{title}\n⚠️ Playwright 已禁用（PLAYWRIGHT_ENABLED=false），"
+                "且 requests 封面回落失败，请稍后重试或启用 Playwright")
     return f"{title}\n⚠️ 页面截图失败（可能加载超时或页面结构变化），请稍后重试"

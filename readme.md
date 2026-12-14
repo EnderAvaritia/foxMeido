@@ -185,7 +185,7 @@ Playwright 用于 Steam 页面截图（`steamGoods`、`pub` 等命令）。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `PLAYWRIGHT_ENABLED` | `true` | 是否启用 Playwright 截图。设为 `false` 时跳过 Playwright，游戏详情截图改用 Steam Store API 回落 |
+| `PLAYWRIGHT_ENABLED` | `true` | 全局 Playwright 开关。设为 `false` 时**完全不启动任何 Playwright 浏览器**：`steamGoods` 等游戏详情截图改用 Steam Store API 封面回落，`pub` 发行商截图改用 requests 抓取封面，`calendar` 改用 requests 抓取日历文本，`finder` 改用 requests 抓取页面图片；`pending` 鉴赏家监控改用 requests（优先 `CURATOR_COOKIE`，否则由 `CURATOR_COOKIE_FILE` 转换出 Cookie 头） |
 | `PLAYWRIGHT_HEADLESS` | `true` | 无头模式。设为 `false` 可在调试时看到浏览器窗口 |
 | `PLAYWRIGHT_COOKIE_FILE` | — | Playwright 格式的 Cookie 文件路径（JSON），用于登录态截图。参考 `data/cookies/steam_playwright.json.example` |
 
@@ -232,6 +232,8 @@ python scripts/get_curator_cookies.py
 CURATOR_COOKIE_FILE=data/cookies/curator_playwright.json
 CURATOR_ID=你的鉴赏家ID
 ```
+
+> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先取 `CURATOR_COOKIE`，否则从 `CURATOR_COOKIE_FILE`（Playwright JSON）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时运行（无需启动浏览器）。
 
 **命令：**
 
