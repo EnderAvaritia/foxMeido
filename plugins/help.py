@@ -26,7 +26,7 @@ async def handle_function(bot, event):
         "  例：morepic 570\n\n"
         "pending\n"
         "  鉴赏家副本监控，手动检查\n\n"
-        "pending <appid>\n"
+        "pending <appid/商店链接>\n"
         "  查询已入库游戏详情（含创作者留言）\n\n"
         "pending <关键字>\n"
         "  搜索游戏名/创作者留言\n"
