@@ -11,6 +11,31 @@ import json
 import time
 
 from plugins.playwright_utils import build_cookie_header, cookie_file_to_header
+import plugins.playwright_utils as playwright_utils
+
+
+def _set_env_value(monkeypatch, value: str):
+    """模拟 env_utils._read_dotenv 返回指定值，并重置懒加载缓存。"""
+    monkeypatch.setattr(
+        playwright_utils, "_read_dotenv", lambda key: value if key == "PLAYWRIGHT_ENABLED" else "")
+    monkeypatch.setattr(playwright_utils, "_playwright_enabled_cache", None)
+
+
+def test_is_playwright_enabled_false_with_spaced_dotenv_value(monkeypatch):
+    """服务器常见的 PLAYWRIGHT_ENABLED = false（等号两侧有空格）必须生效。"""
+    _set_env_value(monkeypatch, "false")
+    assert playwright_utils.is_playwright_enabled() is False
+
+
+def test_is_playwright_enabled_false_variants(monkeypatch):
+    for raw in ("0", "no", "FALSE", " False "):
+        _set_env_value(monkeypatch, raw)
+        assert playwright_utils.is_playwright_enabled() is False
+
+
+def test_is_playwright_enabled_defaults_true_when_unset(monkeypatch):
+    _set_env_value(monkeypatch, "")
+    assert playwright_utils.is_playwright_enabled() is True
 
 
 def test_build_cookie_header_filters_non_steam_domains():

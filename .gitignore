@@ -14,3 +14,4 @@ data/azurlane/
 .omo/
 __pycache__/
 *.pyc
+cookies/
