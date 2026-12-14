@@ -51,6 +51,7 @@ from plugins.playwright_utils import (
     cookie_file_to_header,
 )
 from plugins.protocol import SendError, receive, send_group, send_private
+from plugins.steam_utils import extract_steam_id
 
 backend = get_backend()
 
@@ -952,12 +953,19 @@ async def handle_curator(bot, event):
     # 只读查询：不联网、不写库，未配置 cookie 也可用
     if is_query:
         try:
+            # 支持纯 appid 与 Steam 商店链接（如 app/4762560?snr=...）；
+            # 普通关键字不提取数字，避免把含数字的搜索词误当 appid。
+            appid = ""
             if arg_text.isdigit():
-                rec = get_game_record(arg_text)
+                appid = arg_text
+            elif "/app/" in arg_text:
+                appid = extract_steam_id(arg_text) or ""
+            if appid:
+                rec = get_game_record(appid)
                 if rec is None:
                     if cleanup: await cleanup()
                     await curator_cmd.finish(
-                        f"❌ 未找到 appid {arg_text} 的入库记录"
+                        f"❌ 未找到 appid {appid} 的入库记录"
                         "（只查询已入库数据，不会联网抓取，可先发送 pending 抓取一次）",
                     )
                 if cleanup: await cleanup()
