@@ -688,14 +688,17 @@ async def take_publisher_screenshot(url: str) -> bytes | None:
         # requests 回落含多次网络请求，放到线程里避免阻塞事件循环
         return await asyncio.to_thread(_publisher_cover_fallback, url)
     if not await ensure_browser():
-        return None
+        # Playwright 已启用但浏览器不可用（如未执行 playwright install）
+        log_error("take_publisher_screenshot", "浏览器启动失败，改用 requests 封面回落", exc_info=False)
+        return await asyncio.to_thread(_publisher_cover_fallback, url)
     page = await create_page(viewport_size={"width": 800, "height": 19200})
     if not page:
-        return None
+        log_error("take_publisher_screenshot", "页面创建失败，改用 requests 封面回落", exc_info=False)
+        return await asyncio.to_thread(_publisher_cover_fallback, url)
     try:
         if not await _navigate_with_age_gate(page, url):
             await _save_failure_screenshot(page, "take_publisher_screenshot")
-            return None
+            return await asyncio.to_thread(_publisher_cover_fallback, url)
         data = await _screenshot_first_visible(page, _PUBLISHER_GAME_SELECTORS)
         if data:
             return data
@@ -706,7 +709,7 @@ async def take_publisher_screenshot(url: str) -> bytes | None:
         except PlaywrightError as e:
             log_error("take_publisher_screenshot", f"整页截图失败: {getattr(e, 'message', e)}")
             await _save_failure_screenshot(page, "take_publisher_screenshot")
-            return None
+            return await asyncio.to_thread(_publisher_cover_fallback, url)
     finally:
         await page.context.close()
 
