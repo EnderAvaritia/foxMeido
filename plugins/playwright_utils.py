@@ -22,7 +22,7 @@ from playwright.async_api import async_playwright
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from plugins.env_utils import get_http_proxy, get_proxies
+from plugins.env_utils import get_http_proxy, get_proxies, _read_dotenv
 from plugins.error_logger import log_error
 
 # Playwright Cookie JSON 中视为"Steam 相关"的域名关键字（用于转 Cookie 请求头）
@@ -41,27 +41,11 @@ _playwright_enabled_cache: bool | None = None
 
 
 def _get_cookie_file_path() -> str:
-    """读取 PLAYWRIGHT_COOKIE_FILE（os.environ → .env 兜底）。"""
+    """读取 PLAYWRIGHT_COOKIE_FILE（os.environ → .env 兜底，兼容 ``KEY = value``）。"""
     global _cookie_file_path
     if _cookie_file_path is not None:
         return _cookie_file_path
-    value = os.getenv("PLAYWRIGHT_COOKIE_FILE", "")
-    if not value:
-        # .env 兜底
-        env_path = os.path.join(_project_root(), ".env")
-        if os.path.isfile(env_path):
-            try:
-                with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#"):
-                            continue
-                        if line.startswith("PLAYWRIGHT_COOKIE_FILE="):
-                            value = line[len("PLAYWRIGHT_COOKIE_FILE="):].strip().strip('"').strip("'")
-                            break
-            except OSError:
-                pass
-    _cookie_file_path = value
+    _cookie_file_path = _read_dotenv("PLAYWRIGHT_COOKIE_FILE")
     return _cookie_file_path
 
 
@@ -148,55 +132,27 @@ def cookie_file_to_header(
 
 def get_headless() -> bool:
     """
-    读取 PLAYWRIGHT_HEADLESS（os.environ → .env 兜底）。
+    读取 PLAYWRIGHT_HEADLESS（os.environ → .env 兜底，兼容 ``KEY = value``）。
     默认 True（无头模式），设为 false 可看到浏览器窗口用于调试。
     """
     global _headless_cache
     if _headless_cache is not None:
         return _headless_cache
-    raw = os.getenv("PLAYWRIGHT_HEADLESS", "")
-    if not raw:
-        env_path = os.path.join(_project_root(), ".env")
-        if os.path.isfile(env_path):
-            try:
-                with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#"):
-                            continue
-                        if line.startswith("PLAYWRIGHT_HEADLESS="):
-                            raw = line[len("PLAYWRIGHT_HEADLESS="):].strip().strip('"').strip("'")
-                            break
-            except OSError:
-                pass
+    raw = _read_dotenv("PLAYWRIGHT_HEADLESS")
     _headless_cache = raw.strip().lower() not in ("false", "0", "no")
     return _headless_cache
 
 
 def is_playwright_enabled() -> bool:
     """
-    读取 PLAYWRIGHT_ENABLED（os.environ → .env 兜底）。
+    读取 PLAYWRIGHT_ENABLED（os.environ → .env 兜底，兼容 ``KEY = value``）。
     默认 True（启用 Playwright 截图）。
-    设为 false 时，截图功能改用 API 回落。
+    设为 false 时，所有功能改用 requests / API 回落，不再启动浏览器。
     """
     global _playwright_enabled_cache
     if _playwright_enabled_cache is not None:
         return _playwright_enabled_cache
-    raw = os.getenv("PLAYWRIGHT_ENABLED", "")
-    if not raw:
-        env_path = os.path.join(_project_root(), ".env")
-        if os.path.isfile(env_path):
-            try:
-                with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#"):
-                            continue
-                        if line.startswith("PLAYWRIGHT_ENABLED="):
-                            raw = line[len("PLAYWRIGHT_ENABLED="):].strip().strip('"').strip("'")
-                            break
-            except OSError:
-                pass
+    raw = _read_dotenv("PLAYWRIGHT_ENABLED")
     _playwright_enabled_cache = raw.strip().lower() not in ("false", "0", "no")
     return _playwright_enabled_cache
 
