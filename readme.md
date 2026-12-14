@@ -250,7 +250,7 @@ CURATOR_ID=你的鉴赏家ID
 
 > **创作者留言**：保存在 SQLite `seen_games.creator_message`；随后续检查自动补全，空内容不会覆盖已有留言。
 >
-> `pending <appid>` / `pending <关键字>` 为只读查询，不联网、不写库。
+> `pending <appid/商店链接>` / `pending <关键字>` 为只读查询，不联网、不写库；多个 appid/链接可用空格分隔。
 
 **消息格式：**
 
