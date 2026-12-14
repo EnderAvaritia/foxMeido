@@ -332,6 +332,33 @@ def extract_steam_id(text: str) -> str | None:
     return None
 
 
+_STEAM_APP_URL_PREFIX = "https://store.steampowered.com/app/"
+
+
+def extract_appids(text: str) -> list[str]:
+    """
+    按 ``idAuto`` 的规则解析文本中的多个 AppID。
+
+    仅接受满足以下条件的 token（按空白拆分）：
+    - 以 ``https://store.steampowered.com/app/`` 开头的商店链接；
+    - 纯数字 token。
+
+    其他 token（普通关键字）会被忽略，因此不会把含数字的搜索词误判为 appid。
+    URL 中的查询参数（如 ``?snr=...``）不影响解析。
+
+    Returns:
+        list[str]: 去重且保持原顺序的 AppID 列表；无匹配返回空列表。
+    """
+    appids: list[str] = []
+    for token in text.split():
+        if not (token.startswith(_STEAM_APP_URL_PREFIX) or token.isdigit()):
+            continue
+        appid = extract_steam_id(token)
+        if appid and appid not in appids:
+            appids.append(appid)
+    return appids
+
+
 def get_popular_tags(appid: int | str) -> dict[str, Any]:
     """
     从 Steam 商店页面提取"该产品的热门用户自定义标签"。

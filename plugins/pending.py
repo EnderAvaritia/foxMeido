@@ -51,7 +51,7 @@ from plugins.playwright_utils import (
     cookie_file_to_header,
 )
 from plugins.protocol import SendError, receive, send_group, send_private
-from plugins.steam_utils import extract_steam_id
+from plugins.steam_utils import extract_appids
 
 backend = get_backend()
 
@@ -953,23 +953,28 @@ async def handle_curator(bot, event):
     # 只读查询：不联网、不写库，未配置 cookie 也可用
     if is_query:
         try:
-            # 支持纯 appid 与 Steam 商店链接（如 app/4762560?snr=...）；
-            # 普通关键字不提取数字，避免把含数字的搜索词误当 appid。
-            appid = ""
-            if arg_text.isdigit():
-                appid = arg_text
-            elif "/app/" in arg_text:
-                appid = extract_steam_id(arg_text) or ""
-            if appid:
-                rec = get_game_record(appid)
-                if rec is None:
+            # 按 idAuto 规则解析：支持多个商店链接/纯 appid，忽略普通关键字。
+            appids = extract_appids(arg_text)
+            if appids:
+                details: list[str] = []
+                missing: list[str] = []
+                for appid in appids:
+                    rec = get_game_record(appid)
+                    if rec is None:
+                        missing.append(appid)
+                    else:
+                        details.append(format_record_detail(rec))
+                if missing:
+                    lines = [
+                        f"❌ 未找到 appid {', '.join(missing)} 的入库记录"
+                        "（只查询已入库数据，不会联网抓取，可先发送 pending 抓取一次）"
+                    ]
+                    if details:
+                        lines.append("\n".join(details))
                     if cleanup: await cleanup()
-                    await curator_cmd.finish(
-                        f"❌ 未找到 appid {appid} 的入库记录"
-                        "（只查询已入库数据，不会联网抓取，可先发送 pending 抓取一次）",
-                    )
+                    await curator_cmd.finish("\n\n".join(lines))
                 if cleanup: await cleanup()
-                await curator_cmd.finish(format_record_detail(rec))
+                await curator_cmd.finish("\n".join(details))
             rows = search_game_records(arg_text)
             if cleanup: await cleanup()
             await curator_cmd.finish(format_search_results(arg_text, rows))
