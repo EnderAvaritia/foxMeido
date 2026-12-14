@@ -44,7 +44,12 @@ from plugins.env_utils import get_proxies
 from plugins.db import get_backend
 from plugins import config as db_cfg
 from plugins.message_reaction import reaction_cleanup
-from plugins.playwright_utils import ensure_browser, create_context
+from plugins.playwright_utils import (
+    ensure_browser,
+    create_context,
+    is_playwright_enabled,
+    cookie_file_to_header,
+)
 from plugins.protocol import SendError, receive, send_group, send_private
 
 backend = get_backend()
@@ -460,15 +465,26 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
     """
     抓取 pending 页面，返回 HTML 文本。
 
-    优先使用 Playwright + CURATOR_COOKIE_FILE（更稳定，session 维持更久）。
-    降级使用 requests + CURATOR_COOKIE（旧方式，静态 Cookie）。
+    启用 Playwright 时：优先使用 Playwright + CURATOR_COOKIE_FILE（session 维持更久）。
+    禁用 Playwright（PLAYWRIGHT_ENABLED=false）时：始终走 requests，
+    Cookie 优先取 CURATOR_COOKIE，其次由 CURATOR_COOKIE_FILE 转换为 Cookie 头。
     """
     url = build_url(curator_id, curator_name)
 
+    if not is_playwright_enabled():
+        # 只在确实配置了 CURATOR_COOKIE_FILE 时才读文件，避免误用 PLAYWRIGHT_COOKIE_FILE
+        cookie_header = cookie_str or (
+            cookie_file_to_header(cookie_file) if cookie_file else "")
+        if not cookie_header:
+            raise RuntimeError(
+                "PLAYWRIGHT_ENABLED=false 且无法获取可用 Cookie："
+                "请配置 CURATOR_COOKIE，或确保 CURATOR_COOKIE_FILE 存在且为合法 cookie JSON")
+        print("[pending] PLAYWRIGHT_ENABLED=false，改用 requests 抓取 pending 页面")
+        return _fetch_pending_with_requests(url, cookie_header)
+
     if cookie_file:
         return await _fetch_pending_with_playwright(url, cookie_file)
-    else:
-        return _fetch_pending_with_requests(url, cookie_str)
+    return _fetch_pending_with_requests(url, cookie_str)
 
 
 # ── Playwright 路径 ──────────────────────────────────────────────
@@ -1076,6 +1092,11 @@ _init_db()
 
 # 注册定时任务（仅在启用时）
 _cfg = get_config()
+if not is_playwright_enabled():
+    logger.info(
+        "PLAYWRIGHT_ENABLED=false，pending 将使用 requests 模式"
+        "（CURATOR_COOKIE 或由 CURATOR_COOKIE_FILE 转换）"
+    )
 if _cfg["enabled"]:
     check_times = _parse_check_time(_cfg["check_time"])
     for hour, minute in check_times:

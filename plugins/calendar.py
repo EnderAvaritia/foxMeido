@@ -1,3 +1,6 @@
+import asyncio
+import re
+
 import requests
 from bs4 import BeautifulSoup
 from nonebot import on_command
@@ -10,7 +13,13 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from plugins import config as cfg
-from plugins.playwright_utils import load_cookie_file, get_headless, is_playwright_enabled
+from plugins.env_utils import get_proxies
+from plugins.playwright_utils import (
+    load_cookie_file,
+    get_headless,
+    is_playwright_enabled,
+    cookie_file_to_header,
+)
 from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import image, send
 
@@ -39,15 +48,99 @@ calendar = on_command("calendar", rule=to_me(), aliases={"cale", "愿望单", "�
 
 async def handle_function(bot, event, args: Message = CommandArg()):
     cleanup = await reaction_cleanup(bot, event)
-    pic_data = await take_screenshot()
-        
-    if pic_data:
-        pic = image(raw=pic_data)
-    else:
-        pic = '截图超时，请联系'
 
-    await send(pic, matcher=calendar)
+    if is_playwright_enabled():
+        pic_data = await take_screenshot()
+        if pic_data:
+            pic = image(raw=pic_data)
+        else:
+            pic = '截图超时，请联系'
+        await send(pic, matcher=calendar)
+    else:
+        # Playwright 禁用：改用 requests 抓取日历并发送文本
+        calendar_text = await fetch_calendar_text()
+        await send(calendar_text, matcher=calendar)
+
     if cleanup: await cleanup()
+
+
+async def fetch_calendar_text() -> str:
+    """
+    Playwright 禁用时，用 requests 抓取 Steam 个人日历页面并提取游戏列表。
+
+    同步网络请求放到线程中执行，避免阻塞事件循环。
+
+    Returns:
+        str: 面向用户的日历文本。
+    """
+    return await asyncio.to_thread(_fetch_calendar_text_sync)
+
+
+def _fetch_calendar_text_sync() -> str:
+    """
+    同步实现：Cookie 由 PLAYWRIGHT_COOKIE_FILE 转换为请求头（未配置则匿名访问）。
+    检测到登录页时提示刷新 cookie / 启用 Playwright；解析不到游戏时给出标题提示；
+    请求异常返回错误文本。永不抛异常。
+    """
+    url = "https://store.steampowered.com/personalcalendar/"
+    try:
+        proxies = get_proxies()
+        headers = {
+            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/120.0.0.0 Safari/537.36"),
+            "Cookie": cookie_file_to_header(),
+        }
+        resp = requests.get(url, headers=headers, timeout=30, proxies=proxies,
+                            verify=not bool(proxies))
+        resp.raise_for_status()
+
+        # 登录页检测：最终 URL 或 <title> 命中登录特征
+        soup = BeautifulSoup(resp.text, "html.parser")
+        title_tag = soup.find("title")
+        title_text = title_tag.get_text(strip=True) if title_tag else ""
+        title_lower = title_text.lower()
+        if "login" in resp.url.lower() or any(
+            keyword in title_lower for keyword in ("sign in", "login", "welcome to steam")
+        ):
+            return (
+                "⚠️ 个人日历需要登录态，当前无法用 requests 访问。\n"
+                "请刷新 Playwright Cookie（运行 python scripts/get_steam_cookies.py）"
+                "或启用 Playwright（PLAYWRIGHT_ENABLED=true）后重试"
+            )
+
+        # 解析 /app/<appid> 链接，按 appid 去重保序，最多 20 条
+        games: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for a in soup.select('a[href*="/app/"]'):
+            href = a.get("href")
+            if not isinstance(href, str):
+                continue
+            m = re.search(r"(?:app/)(\d+)", href)
+            if not m:
+                continue
+            appid = m.group(1)
+            if appid in seen:
+                continue
+            name = a.get_text(strip=True)
+            if not name:
+                continue
+            seen.add(appid)
+            games.append((appid, name))
+            if len(games) >= 20:
+                break
+
+        header_line = "🗓 个人日历（Playwright 已禁用，用 requests 回落）"
+        if games:
+            lines = [header_line]
+            for _appid, name in games:
+                lines.append(f"· {name}")
+            return "\n".join(lines)
+
+        return f"{header_line}\n未解析到游戏列表（可能页面结构变化或未登录）"
+    except Exception as e:
+        return f"⚠️ 日历请求失败: {e}"
+
 
 async def take_screenshot():
     if not is_playwright_enabled():
