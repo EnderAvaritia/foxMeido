@@ -42,7 +42,14 @@ async def handle_function(bot, event, args: Message = CommandArg()):
     # await finder.send(pic)
     # pic = MessageSegment.file_image(take_screenshot(url))
     
-    pic_data = await take_screenshot(url)
+    pic_data = None
+    try:
+        pic_data = await take_screenshot(url)
+    except Exception as e:
+        log_error("finder.handle_function", f"截图异常: {e}")
+    if not pic_data and is_playwright_enabled():
+        # Playwright 已启用但不可用/截图失败 → requests 图片回落
+        pic_data = await asyncio.to_thread(_requests_image_fallback, url)
     if pic_data:
         pic = MessageSegment.image(f"base64://{base64.b64encode(pic_data).decode()}")
         print(type(pic_data))

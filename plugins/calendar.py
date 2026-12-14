@@ -21,6 +21,7 @@ from plugins.playwright_utils import (
     cookie_file_to_header,
 )
 from plugins.message_reaction import reaction_cleanup
+from plugins.error_logger import log_error
 from plugins.protocol import image, send
 
 
@@ -49,15 +50,17 @@ calendar = on_command("calendar", rule=to_me(), aliases={"cale", "愿望单", "�
 async def handle_function(bot, event, args: Message = CommandArg()):
     cleanup = await reaction_cleanup(bot, event)
 
+    pic_data = None
     if is_playwright_enabled():
-        pic_data = await take_screenshot()
-        if pic_data:
-            pic = image(raw=pic_data)
-        else:
-            pic = '截图超时，请联系'
-        await send(pic, matcher=calendar)
+        try:
+            pic_data = await take_screenshot()
+        except Exception as e:
+            log_error("calendar.take_screenshot", f"日历截图异常: {e}")
+
+    if pic_data:
+        await send(image(raw=pic_data), matcher=calendar)
     else:
-        # Playwright 禁用：改用 requests 抓取日历并发送文本
+        # Playwright 禁用或截图失败（浏览器不可用等）→ requests 文本回落
         calendar_text = await fetch_calendar_text()
         await send(calendar_text, matcher=calendar)
 

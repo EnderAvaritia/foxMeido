@@ -483,7 +483,21 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
         return _fetch_pending_with_requests(url, cookie_header)
 
     if cookie_file:
-        return await _fetch_pending_with_playwright(url, cookie_file)
+        try:
+            return await _fetch_pending_with_playwright(url, cookie_file)
+        except CookieExpiredError:
+            raise
+        except RuntimeError as e:
+            # Playwright 已启用但实际不可用（浏览器未安装/启动失败/页面加载异常）
+            # 时自动回落到 requests，避免监控因环境问题整体失效。
+            cookie_header = cookie_str or cookie_file_to_header(cookie_file)
+            if not cookie_header:
+                raise RuntimeError(
+                    f"{e}；且无法获取 Cookie 用于 requests 回落："
+                    "请运行 playwright install chromium，"
+                    "或配置 CURATOR_COOKIE") from e
+            print(f"[pending] Playwright 抓取失败，改用 requests 回落: {e}")
+            return _fetch_pending_with_requests(url, cookie_header)
     return _fetch_pending_with_requests(url, cookie_str)
 
 

@@ -233,7 +233,7 @@ CURATOR_COOKIE_FILE=data/cookies/curator_playwright.json
 CURATOR_ID=你的鉴赏家ID
 ```
 
-> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先取 `CURATOR_COOKIE`，否则从 `CURATOR_COOKIE_FILE`（Playwright JSON）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时运行（无需启动浏览器）。
+> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先取 `CURATOR_COOKIE`，否则从 `CURATOR_COOKIE_FILE`（Playwright JSON）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时运行（无需启动浏览器）。另外，即使 `PLAYWRIGHT_ENABLED=true`，只要浏览器启动或抓取失败（如未执行 `playwright install chromium`），pending 也会自动回落到 requests。
 
 **命令：**
 
