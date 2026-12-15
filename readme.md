@@ -221,6 +221,8 @@ PLAYWRIGHT_COOKIE_FILE=data/cookies/steam_playwright.json
 | `CURATOR_NOTIFY_USER` | — | 每日定时推送的目标 QQ 号（可选，与 GROUP 可同时设置） |
 | `CURATOR_CHECK_TIME` | `09:00` | 每日定时检查时间，多个用逗号分隔，如 `09:00,15:00,21:00` |
 | `CURATOR_NTFY_TOPIC` | — | ntfy topic，设了则额外推送到手机 |
+| `CURATOR_COOKIE_REFRESH` | `true` | 是否用长期刷新令牌 `steamRefresh_steam` 自动续期鉴赏家会话 |
+| `CURATOR_COOKIE_REFRESH_BEFORE_HOURS` | `12` | 访问令牌剩余不足该小时数时提前续期 |
 
 **推荐设置方式：**
 
@@ -233,21 +235,43 @@ CURATOR_COOKIE_FILE=data/cookies/curator_playwright.json
 CURATOR_ID=你的鉴赏家ID
 ```
 
-> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先取 `CURATOR_COOKIE`，否则从 `CURATOR_COOKIE_FILE`（Playwright JSON）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时运行（无需启动浏览器）。另外，即使 `PLAYWRIGHT_ENABLED=true`，只要浏览器启动或抓取失败（如未执行 `playwright install chromium`），pending 也会自动回落到 requests。
+> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先从 `CURATOR_COOKIE_FILE`（Playwright JSON 或 Cookie 头文本）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`），未配置文件时使用 `CURATOR_COOKIE`。若 Cookie 含 `steamRefresh_steam`，还会自动续期（见下方工作流）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时长期运行（无需启动浏览器）。另外，即使 `PLAYWRIGHT_ENABLED=true`，只要浏览器启动或抓取失败（如未执行 `playwright install chromium`），pending 也会自动回落到 requests。
 
-**服务器无法运行 Playwright（性能不足）：**
+**服务器无法运行 Playwright（性能不足）：自动续期工作流**
 
-在能运行 Playwright 的机器上生成 Cookie 请求头，再放到服务器 `.env`：
+Steam 登录后会保留一个长期刷新令牌 `steamRefresh_steam`（login 域）。只要它在
+Cookie 里，**禁用 Playwright 的服务器也能用纯 requests 自动续期**，无需再次人工登录：
+
+1. **一次性登录**：在任意能运行 Playwright 的机器上执行
+   `python scripts/get_curator_cookies.py` 完成一次登录。脚本会在保存前轮询约 10 秒，
+   确保捕获到 `steamRefresh_steam`（Steam 会稍晚下发）。缺该令牌时脚本会告警。
+2. **部署 Cookie**：把生成的 `curator_playwright.json`（**推荐**）配置到服务器
+   `CURATOR_COOKIE_FILE`；也可用 `export_cookie_header.py` 导出为 Cookie 头文本文件，
+   或直接配置 `CURATOR_COOKIE`。
+3. **自动续期**：服务器上的 `pending` 在访问令牌临近过期（默认剩余 < 12 小时）或
+   被判定为登录页时，会用 `steamRefresh_steam` 调用 Steam `finalizelogin` → `settoken`
+   换取新的 `steamLoginSecure` / `sessionid`，并把结果写回：
+   - `CURATOR_COOKIE_FILE` 为 JSON 数组时，只更新相关项（保留其余 cookie 与数组格式）；
+   - 为 Cookie 头文本时，整体写回；
+   - 只配置了 `CURATOR_COOKIE` 时，写入旁路文件 `data/db/curator_cookie_header.txt`
+     （下次优先使用）。
+
+本地手动续期 / 导出（无需 Playwright）：
 
 ```bash
-# 用现有 CURATOR_COOKIE_FILE 打开鉴赏家后台，刷新 cookie 并输出 Cookie 请求头
+# 用 steamRefresh_steam 自动续期，按原格式写回文件并输出 Cookie 头
 python scripts/export_cookie_header.py --refresh
 
-# 或者同时写回本机 .env 的 CURATOR_COOKIE
+# 同时写回本机 .env 的 CURATOR_COOKIE
 python scripts/export_cookie_header.py --refresh --write-env
 ```
 
-把输出的 `CURATOR_COOKIE=...` 整行配置到服务器的 `.env` 即可（`pending` 优先使用它）。cookie 有效期由 Steam 服务端决定，无法永久续期，请在过期前重跑脚本；若某台机器能运行 Playwright，bot 每次成功抓取后会自动把刷新过的 cookie 写回 `CURATOR_COOKIE_FILE`。
+若只想临时用浏览器刷新（旧行为）：`python scripts/export_cookie_header.py --browser-refresh`。
+
+> 若 Cookie 中**没有** `steamRefresh_steam`，则无法自动续期，行为与以前一致：过期后
+> `pending` 会提示重新运行 `python scripts/get_curator_cookies.py`。请在过期前重跑，
+> 或换用能捕获刷新令牌的方式重新登录。刷新令牌也可能随 Steam 轮换，续期成功后会把
+> 新值一并持久化。
 
 **命令：**
 
@@ -315,6 +339,7 @@ python scripts/fix_curator_db.py
 **Cookie 过期提示：**
 - 使用 `CURATOR_COOKIE_FILE`（Playwright 方式）时，如果 cookie 过期，系统会自动检测登录页面，提示 `❌ CURATOR_COOKIE_FILE 已过期，请重新运行 python scripts/get_curator_cookies.py`
 - 使用 `CURATOR_COOKIE`（旧方式）时，同样会检测登录页并给出提示，建议迁移到 Playwright 方式
+- 若 Cookie 含 `steamRefresh_steam`，过期前会自动续期；只有续期令牌本身失效（被撤销 / 换账号）时才会提示重新登录
 
 ### 消息表情回复（可选）
 

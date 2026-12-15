@@ -55,6 +55,34 @@ def test_build_cookie_header_dedupes_by_name_later_wins():
     assert build_cookie_header(cookies) == "sessionid=new"
 
 
+def test_build_cookie_header_store_domain_token_wins():
+    """同名 steamLoginSecure：store 域优先于 community / login 域，避免取错令牌。"""
+    cookies = [
+        {"name": "steamLoginSecure", "value": "community", "domain": "steamcommunity.com"},
+        {"name": "steamLoginSecure", "value": "login", "domain": "login.steampowered.com"},
+        {"name": "steamLoginSecure", "value": "store", "domain": "store.steampowered.com"},
+    ]
+    assert build_cookie_header(cookies) == "steamLoginSecure=store"
+
+
+def test_build_cookie_header_store_domain_token_wins_regardless_of_order():
+    """store 域令牌即使先出现也应胜过后出现的低优先级域令牌。"""
+    cookies = [
+        {"name": "steamLoginSecure", "value": "store", "domain": "store.steampowered.com"},
+        {"name": "steamLoginSecure", "value": "community", "domain": "steamcommunity.com"},
+    ]
+    assert build_cookie_header(cookies) == "steamLoginSecure=store"
+
+
+def test_build_cookie_header_steampowered_apex_beats_subdomain():
+    """``.steampowered.com`` 优先于 login 等其它 *steampowered.com 子域。"""
+    cookies = [
+        {"name": "steamLoginSecure", "value": "login", "domain": "login.steampowered.com"},
+        {"name": "steamLoginSecure", "value": "apex", "domain": ".steampowered.com"},
+    ]
+    assert build_cookie_header(cookies) == "steamLoginSecure=apex"
+
+
 def test_build_cookie_header_skips_expired_keeps_session():
     expired = int(time.time() - 100)
     future = int(time.time() + 3600)
@@ -113,4 +141,18 @@ def test_cookie_file_to_header_invalid_json_returns_empty(tmp_path):
 def test_cookie_file_to_header_non_list_returns_empty(tmp_path):
     fpath = tmp_path / "obj.json"
     fpath.write_text(json.dumps({"name": "x"}), encoding="utf-8")
+    assert cookie_file_to_header(str(fpath)) == ""
+
+
+def test_cookie_file_to_header_text_header(tmp_path):
+    """纯文本 Cookie 头（非 JSON）也应被解析为 Cookie 请求头。"""
+    fpath = tmp_path / "cookies.txt"
+    fpath.write_text(
+        "Cookie: steamLoginSecure=tok; sessionid=abc\n", encoding="utf-8")
+    assert cookie_file_to_header(str(fpath)) == "steamLoginSecure=tok; sessionid=abc"
+
+
+def test_cookie_file_to_header_text_invalid_returns_empty(tmp_path):
+    fpath = tmp_path / "bad.txt"
+    fpath.write_text("这不是 cookie", encoding="utf-8")
     assert cookie_file_to_header(str(fpath)) == ""

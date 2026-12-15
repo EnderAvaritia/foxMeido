@@ -20,6 +20,8 @@ Steam 鉴赏家待处理副本监控 - NoneBot2 插件
   CURATOR_CHECK_TIME     — 每日定时检查时间，格式 HH:MM（默认 09:00），
                          多个时间用逗号分隔，如 "09:00,15:00,21:00"
   CURATOR_NTFY_TOPIC     — ntfy topic（可选，设了则额外推送到 ntfy）
+  CURATOR_COOKIE_REFRESH — 是否用 steamRefresh_steam 自动续期（默认 true）
+  CURATOR_COOKIE_REFRESH_BEFORE_HOURS — 访问令牌剩余不足 N 小时即续期（默认 12）
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ from nonebot.plugin import on_command
 from nonebot.log import logger
 from nonebot.exception import FinishedException
 
-from plugins.env_utils import get_proxies
+from plugins.env_utils import get_proxies, get_http_proxy
 from plugins.db import get_backend
 from plugins import config as db_cfg
 from plugins.message_reaction import reaction_cleanup
@@ -50,6 +52,7 @@ from plugins.playwright_utils import (
     is_playwright_enabled,
     cookie_file_to_header,
 )
+from plugins import steam_session_refresh as ssr
 from plugins.protocol import SendError, receive, send_group, send_private
 from plugins.steam_utils import extract_appids
 
@@ -62,6 +65,9 @@ from nonebot_plugin_apscheduler import scheduler  # noqa: E402
 # ── 常量 ──────────────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "data" / "db" / "curator_state.db"
+# 仅使用 CURATOR_COOKIE（header）部署时，把刷新后的 Cookie 头落到此旁路文件，
+# 便于下次启动继续使用（data/db 已 gitignore）。
+COOKIE_HEADER_SIDECAR = BASE_DIR / "data" / "db" / "curator_cookie_header.txt"
 CST = timezone(timedelta(hours=8))
 _INIT_SENTINEL = "2000-01-01 00:00:00"
 
@@ -164,6 +170,14 @@ def get_config() -> dict[str, Any]:
     ntfy_topic = _read_dotenv("CURATOR_NTFY_TOPIC")
     enabled = _read_dotenv("CURATOR_ENABLED") in ("true", "1", "yes")
     sync_remain = _read_dotenv("CURATOR_SYNC_REMAIN") in ("true", "1", "yes")
+    # 自动续期：默认开启；提前 N 小时刷新（默认 12 小时）
+    cookie_refresh = _read_dotenv("CURATOR_COOKIE_REFRESH") not in ("false", "0", "no")
+    before_raw = _read_dotenv("CURATOR_COOKIE_REFRESH_BEFORE_HOURS")
+    try:
+        cookie_refresh_before_hours = int(before_raw) if before_raw else 12
+    except ValueError:
+        logger.warning("CURATOR_COOKIE_REFRESH_BEFORE_HOURS 非整数，回退为 12")
+        cookie_refresh_before_hours = 12
 
     return {
         "cookie": cookie,
@@ -176,6 +190,8 @@ def get_config() -> dict[str, Any]:
         "ntfy_topic": ntfy_topic,
         "enabled": enabled,
         "sync_remain": sync_remain,
+        "cookie_refresh": cookie_refresh,
+        "cookie_refresh_before_hours": cookie_refresh_before_hours,
     }
 
 
@@ -199,6 +215,155 @@ def parse_cookie(cookie_str: str) -> dict[str, str]:
             if key:
                 result[key] = val
     return result
+
+
+# ── Cookie 头解析 / 自动续期 ─────────────────────────────────────
+def _cookie_file_path(cfg: dict[str, Any]) -> Path | None:
+    """把配置中的 CURATOR_COOKIE_FILE 解析为绝对路径（相对项目根目录）。"""
+    raw = cfg.get("cookie_file") or ""
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_absolute() else BASE_DIR / path
+
+
+def _resolve_cookie_header(cfg: dict[str, Any]) -> str:
+    """按优先级解析出当前应使用的 Cookie 头。
+
+    优先级：``CURATOR_COOKIE_FILE``（JSON 数组或纯文本头，自动续期会写回此处）
+    → 运行时旁路文件 ``data/db/curator_cookie_header.txt``（仅 header 部署时
+    保存上次自动续期结果）→ ``CURATOR_COOKIE``。无法解析时返回空串。
+    """
+    cookie_file = cfg.get("cookie_file") or ""
+    if cookie_file:
+        header = cookie_file_to_header(cookie_file)
+        if header:
+            return header
+
+    if COOKIE_HEADER_SIDECAR.is_file():
+        try:
+            text = COOKIE_HEADER_SIDECAR.read_text(encoding="utf-8")
+            header = ssr.extract_cookie(text)
+            if header:
+                return header
+        except OSError as e:
+            logger.warning("读取 Cookie 头旁路文件失败（已忽略）: %s", e)
+
+    raw = cfg.get("cookie") or ""
+    if raw:
+        return ssr.extract_cookie(raw)
+    return ""
+
+
+def _needs_refresh(header: str, before_hours: int) -> bool:
+    """判断访问令牌是否已过期或将在 ``before_hours`` 小时内过期。
+
+    JWT 缺失 / 无法解析 ``exp`` 时视为需要刷新（由后续流程决定能否刷新）。
+    """
+    expires_at = ssr.cookie_expires_at(header)
+    if expires_at <= 0:
+        return True
+    remaining = expires_at - datetime.now(timezone.utc).timestamp()
+    return remaining <= max(0, before_hours) * 3600
+
+
+def _persist_merged_cookie(cfg: dict[str, Any], merged: str) -> None:
+    """把刷新后的 Cookie 头持久化回文件（JSON 数组或纯文本），或写入旁路文件。
+
+    - 配置了 ``CURATOR_COOKIE_FILE``：写回该文件。JSON 数组只更新相关项并保留
+      其余内容与数组格式；纯文本则整体写回。
+    - 未配置文件：写入运行旁路文件（尽力设置 0600 权限）。
+
+    失败只记录警告，不影响本次请求使用内存中的新 Cookie 头。
+    """
+    pairs = ssr.parse_cookie_header(merged)
+    access_cookie = pairs.get(ssr.STORE_COOKIE_NAME, "")
+    if not access_cookie:
+        # 没有新访问令牌，绝不覆盖已有有效文件
+        return
+    sessionid = pairs.get("sessionid", "")
+    refresh_cookie = pairs.get(ssr.REFRESH_COOKIE_NAME, "")
+    expires_at = ssr.jwt_expires_at(access_cookie)
+
+    cookie_path = _cookie_file_path(cfg)
+    if cookie_path is not None:
+        original = ""
+        if cookie_path.is_file():
+            try:
+                original = cookie_path.read_text(encoding="utf-8")
+            except OSError:
+                original = ""
+        updated: list[Any] | None = None
+        if original:
+            try:
+                data = json.loads(original)
+            except (json.JSONDecodeError, ValueError):
+                data = None
+            if isinstance(data, list):
+                updated = ssr.update_cookie_list(
+                    data,
+                    access_cookie=access_cookie,
+                    sessionid=sessionid,
+                    refresh_cookie=refresh_cookie,
+                    expires_at=expires_at,
+                )
+        if updated is not None:
+            text = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
+        else:
+            text = merged + "\n"
+        try:
+            ssr.atomic_write(cookie_path, text)
+            logger.info("已写回续期后的 Cookie 文件: %s", cookie_path)
+        except OSError as e:
+            logger.warning("写回 Cookie 文件失败（已忽略）: %s", e)
+        return
+
+    try:
+        ssr.atomic_write(COOKIE_HEADER_SIDECAR, merged + "\n", mode=0o600)
+        logger.info("已写回续期后的 Cookie 头旁路文件: %s", COOKIE_HEADER_SIDECAR)
+    except OSError as e:
+        logger.warning("写回 Cookie 头旁路文件失败（已忽略）: %s", e)
+
+
+def _refresh_curator_cookie(
+    cfg: dict[str, Any], header: str, *, force: bool = False
+) -> str:
+    """尝试用 ``steamRefresh_steam`` 自动续期商店访问令牌。
+
+    刷新未启用、缺少刷新令牌或刷新失败时返回原 header（调用方据此回退）；
+    成功后合并并持久化，返回新的合并 Cookie 头。日志与异常均不含令牌值。
+    """
+    if not cfg.get("cookie_refresh", True):
+        return header
+    refresh_cookie = ssr.extract_refresh_cookie(header)
+    if not refresh_cookie:
+        return header
+
+    proxy = get_http_proxy() or None
+    try:
+        result = ssr.refresh_store_session(refresh_cookie, proxy=proxy)
+    except ssr.RefreshError as e:
+        logger.warning("鉴赏家 Cookie 自动续期失败: %s", e)
+        return header
+    except Exception as e:  # noqa: BLE001 - 续期失败不应中断 pending 主流程
+        logger.warning("鉴赏家 Cookie 自动续期异常: %s", e)
+        return header
+
+    result_pairs = ssr.parse_cookie_header(result.cookie)
+    access_cookie = result_pairs.get(ssr.STORE_COOKIE_NAME, "")
+    if not access_cookie:
+        logger.warning("鉴赏家 Cookie 自动续期未返回新令牌，保留旧 Cookie")
+        return header
+    returned_sessionid = result_pairs.get("sessionid", "")
+    merged = ssr.merge_store_cookie(
+        header,
+        access_cookie=access_cookie,
+        sessionid=returned_sessionid,
+        refresh_cookie=result.refresh_cookie,
+    )
+    _persist_merged_cookie(cfg, merged)
+    logger.info("鉴赏家 Cookie 自动续期成功（force=%s）", force)
+    return merged
 
 
 # ── SQLite 状态管理 ──────────────────────────────────────────────
@@ -466,22 +631,35 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
     """
     抓取 pending 页面，返回 HTML 文本。
 
-    启用 Playwright 时：优先使用 Playwright + CURATOR_COOKIE_FILE（session 维持更久）。
-    禁用 Playwright（PLAYWRIGHT_ENABLED=false）时：始终走 requests，
-    Cookie 优先取 CURATOR_COOKIE，其次由 CURATOR_COOKIE_FILE 转换为 Cookie 头。
+    Cookie 头由 :func:`_resolve_cookie_header` 统一解析（旁路文件 → CURATOR_COOKIE
+    → CURATOR_COOKIE_FILE）。若开启了自动续期且访问令牌临近过期，会先用
+    ``steamRefresh_steam`` 通过 requests 续期；requests 请求被判定为登录页时，
+    再强制续期并重试一次。
+
+    启用 Playwright 且配置了 CURATOR_COOKIE_FILE 时优先用 Playwright（session
+    维持更久）；禁用 Playwright 或浏览器不可用时回落到 requests。
     """
     url = build_url(curator_id, curator_name)
+    cfg = get_config()
+    before_hours = int(cfg.get("cookie_refresh_before_hours", 12) or 0)
+
+    header = _resolve_cookie_header(cfg)
+    if not header:
+        # 兼容极端情况：配置未落到 get_config 时退回调用方传入值
+        header = ssr.extract_cookie(cookie_str) if cookie_str else (
+            cookie_file_to_header(cookie_file) if cookie_file else "")
+
+    if cfg.get("cookie_refresh", True) and header and _needs_refresh(header, before_hours):
+        header = _refresh_curator_cookie(cfg, header)
 
     if not is_playwright_enabled():
-        # 只在确实配置了 CURATOR_COOKIE_FILE 时才读文件，避免误用 PLAYWRIGHT_COOKIE_FILE
-        cookie_header = cookie_str or (
-            cookie_file_to_header(cookie_file) if cookie_file else "")
-        if not cookie_header:
+        if not header:
             raise RuntimeError(
                 "PLAYWRIGHT_ENABLED=false 且无法获取可用 Cookie："
-                "请配置 CURATOR_COOKIE，或确保 CURATOR_COOKIE_FILE 存在且为合法 cookie JSON")
+                "请配置 CURATOR_COOKIE，或确保 CURATOR_COOKIE_FILE 存在且为合法 "
+                "cookie JSON / Cookie 头文本")
         print("[pending] PLAYWRIGHT_ENABLED=false，改用 requests 抓取 pending 页面")
-        return _fetch_pending_with_requests(url, cookie_header)
+        return _fetch_pending_with_requests_retry(url, header, cfg)
 
     if cookie_file:
         try:
@@ -491,15 +669,16 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
         except RuntimeError as e:
             # Playwright 已启用但实际不可用（浏览器未安装/启动失败/页面加载异常）
             # 时自动回落到 requests，避免监控因环境问题整体失效。
-            cookie_header = cookie_str or cookie_file_to_header(cookie_file)
-            if not cookie_header:
+            fallback = header or (
+                ssr.extract_cookie(cookie_str) if cookie_str else "")
+            if not fallback:
                 raise RuntimeError(
                     f"{e}；且无法获取 Cookie 用于 requests 回落："
                     "请运行 playwright install chromium，"
                     "或配置 CURATOR_COOKIE") from e
             print(f"[pending] Playwright 抓取失败，改用 requests 回落: {e}")
-            return _fetch_pending_with_requests(url, cookie_header)
-    return _fetch_pending_with_requests(url, cookie_str)
+            return _fetch_pending_with_requests_retry(url, fallback, cfg)
+    return _fetch_pending_with_requests_retry(url, header, cfg)
 
 
 # ── Playwright 路径 ──────────────────────────────────────────────
@@ -571,8 +750,27 @@ async def _save_refreshed_cookies(context, cookie_file: str) -> None:
 
 
 # ── requests 降级路径 ────────────────────────────────────────────
+def _fetch_pending_with_requests_retry(
+    url: str, cookie_str: str, cfg: dict[str, Any]
+) -> str:
+    """requests 抓取；遇到登录页时强制续期一次并重试一次。
+
+    续期不可用或失败时重新抛出原始 :class:`CookieExpiredError`，交由上层给出
+    重新登录提示。
+    """
+    try:
+        return _fetch_pending_with_requests(url, cookie_str)
+    except CookieExpiredError as exc:
+        if not cfg.get("cookie_refresh", True):
+            raise
+        refreshed = _refresh_curator_cookie(cfg, cookie_str, force=True)
+        if not refreshed or refreshed == cookie_str:
+            raise exc
+        return _fetch_pending_with_requests(url, refreshed)
+
+
 def _fetch_pending_with_requests(url: str, cookie_str: str) -> str:
-    """通过 requests 加载 pending 页面（旧方式，使用静态 Cookie）。"""
+    """通过 requests 加载 pending 页面（使用静态 Cookie）。"""
     proxies = get_proxies()
     headers = {
         "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) "
@@ -592,9 +790,9 @@ def _fetch_pending_with_requests(url: str, cookie_str: str) -> str:
     text_lower = resp.text.lower()
     if _is_login_page(text_lower):
         raise CookieExpiredError(
-            "CURATOR_COOKIE 已过期（检测到登录页），"
-            "建议改用 CURATOR_COOKIE_FILE 配合 Playwright 获取方式，"
-            "或重新从浏览器复制 CURATOR_COOKIE")
+            "鉴赏家 Cookie 已过期（检测到登录页）。若已包含 steamRefresh_steam，"
+            "自动续期可能失败；请重新运行 python scripts/get_curator_cookies.py "
+            "获取新 Cookie")
 
     return resp.text
 
@@ -1145,7 +1343,7 @@ _cfg = get_config()
 if not is_playwright_enabled():
     logger.info(
         "PLAYWRIGHT_ENABLED=false，pending 将使用 requests 模式"
-        "（CURATOR_COOKIE 或由 CURATOR_COOKIE_FILE 转换）"
+        "（CURATOR_COOKIE / CURATOR_COOKIE_FILE；含 steamRefresh_steam 时自动续期）"
     )
 if _cfg["enabled"]:
     check_times = _parse_check_time(_cfg["check_time"])

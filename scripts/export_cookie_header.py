@@ -1,30 +1,29 @@
 """
-从 Playwright 格式 cookie JSON 生成 requests 可用的 Cookie 请求头。
+从鉴赏家 Cookie 文件生成 requests 可用的 Cookie 请求头，并支持自动续期。
 
 用途：
-    服务器性能不足、无法运行 Playwright 时，用另一台能跑 Playwright 的机器
-    生成 ``CURATOR_COOKIE``（Cookie 请求头），供 ``pending`` 鉴赏家监控以
-    requests 方式运行。
+    服务器性能不足、无法运行 Playwright 时，用另一台能跑 Playwright 的机器完成
+    一次登录（拿到长期刷新令牌 ``steamRefresh_steam``），之后即可靠纯 requests
+    自动续期，供 ``pending`` 鉴赏家监控以 requests 方式长期运行。
 
-流程（推荐）：
-    1. 在能运行 Playwright 的机器上执行：
-           python scripts/export_cookie_header.py --refresh
-       （用现有 CURATOR_COOKIE_FILE 打开鉴赏家后台，确认未过期后把刷新过的
-        cookie 写回文件，并输出 Cookie 请求头）
-    2. 把输出的 Cookie 请求头复制到服务器的 .env：
-           CURATOR_COOKIE=<输出的整行>
-       或直接在本机执行 --write-env 自动更新本地 .env。
+两种续期方式：
+    --refresh        纯 requests 刷新令牌续期（推荐，无需 Playwright）：
+                     读取 Cookie 文件中的 ``steamRefresh_steam``，调用 Steam 的
+                     finalizelogin → settoken 换取新的 ``steamLoginSecure`` /
+                     ``sessionid``，按原格式写回文件并输出 Cookie 请求头。
+    --browser-refresh 旧行为：用 Playwright 打开鉴赏家后台并写回 cookie（需浏览器）。
 
 用法：
-    python scripts/export_cookie_header.py                  # 仅从文件生成 header
-    python scripts/export_cookie_header.py --refresh        # 先用 Playwright 刷新文件
+    python scripts/export_cookie_header.py                       # 仅从文件生成 header
+    python scripts/export_cookie_header.py --refresh             # requests 刷新令牌续期
     python scripts/export_cookie_header.py --refresh --write-env
+    python scripts/export_cookie_header.py --browser-refresh     # 用 Playwright 刷新
     python scripts/export_cookie_header.py --cookie-file data/cookies/curator_playwright.json
 
 注意：
     - 输出的 Cookie 请求头包含登录态，请勿提交到仓库或发到公开群。
-    - cookie 无法永久续期；有效期由 Steam 服务端决定。建议定期重跑本脚本，
-      或让能运行 Playwright 的机器持续运行 bot（抓取成功后会自动写回 cookie 文件）。
+    - 自动续期依赖登录时捕获到的 ``steamRefresh_steam``；缺失时请重新运行
+      ``python scripts/get_curator_cookies.py`` 完成一次 Playwright 登录。
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 # 确保能在项目根目录执行
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -45,6 +45,7 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 
 from plugins.env_utils import _read_dotenv, get_http_proxy  # noqa: E402
 from plugins.playwright_utils import build_cookie_header  # noqa: E402
+from plugins import steam_session_refresh as ssr  # noqa: E402
 
 _STEAM_DOMAINS = ("steampowered.com", "steamcommunity.com")
 _LOGIN_TITLES = ("sign in", "login", "welcome to steam")
@@ -68,18 +69,47 @@ def _curator_url() -> str:
     return f"https://store.steampowered.com/curator/{curator_id}/admin"
 
 
-def _load_cookies(path: Path) -> list:
+def _load_cookie_source(path: Path) -> tuple[str, Any, str]:
+    """读取 Cookie 文件，返回 ``(kind, cookies, header)``。
+
+    kind 为 ``"json"``（Playwright 数组，cookies 为列表）或 ``"text"``
+    （纯 Cookie 头 / cURL，cookies 为 None，header 为规范化结果）。
+    """
     if not path.is_file():
         raise SystemExit(
             f"错误：cookie 文件不存在: {path}\n"
             "请先运行 python scripts/get_curator_cookies.py 获取")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
         raise SystemExit(f"错误：读取 cookie 文件失败: {path} ({e})")
-    if not isinstance(data, list):
-        raise SystemExit(f"错误：cookie 文件格式不正确（需要 JSON 数组）: {path}")
-    return data
+
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        data = None
+    if isinstance(data, list):
+        return "json", data, build_cookie_header(data)
+
+    try:
+        header = ssr.extract_cookie(text)
+        ssr.validate_cookie_header(header)
+    except ssr.CookieHeaderError as e:
+        raise SystemExit(f"错误：Cookie 文件内容不可用: {path} ({e})")
+    if not header or "=" not in header:
+        raise SystemExit(
+            f"错误：cookie 文件既不是 JSON 数组，也不是有效 Cookie 文本: {path}")
+    return "text", None, header
+
+
+def _load_cookies(path: Path) -> list:
+    """浏览器刷新专用：读取 Playwright 格式 JSON 数组。"""
+    kind, cookies, _ = _load_cookie_source(path)
+    if kind != "json":
+        raise SystemExit(
+            "错误：--browser-refresh 需要 Playwright 格式的 cookie JSON 数组，"
+            f"当前文件不是 JSON: {path}")
+    return cookies
 
 
 def _is_login_page(title: str, url: str) -> bool:
@@ -89,7 +119,7 @@ def _is_login_page(title: str, url: str) -> bool:
     return any(keyword in title_lower for keyword in _LOGIN_TITLES)
 
 
-def refresh_cookie_file(path: Path, url: str) -> list:
+def browser_refresh_cookie_file(path: Path, url: str) -> list:
     """用 Playwright 打开鉴赏家后台，确认登录态有效后把刷新过的 cookie 写回文件。"""
     try:
         from playwright.sync_api import sync_playwright
@@ -121,14 +151,80 @@ def refresh_cookie_file(path: Path, url: str) -> list:
                     "错误：cookie 已过期（被重定向到登录页）。\n"
                     "请先运行 python scripts/get_curator_cookies.py 重新登录")
             new_cookies = context.cookies()
-            path.write_text(
-                json.dumps(new_cookies, ensure_ascii=False, indent=2),
-                encoding="utf-8",
+            ssr.atomic_write(
+                path,
+                json.dumps(new_cookies, ensure_ascii=False, indent=2) + "\n",
             )
             print(f"[refresh] 已写回 {len(new_cookies)} 个 cookie → {path}")
             return new_cookies
         finally:
             browser.close()
+
+
+def token_refresh_cookie_file(path: Path) -> tuple[Any, str]:
+    """用 requests + ``steamRefresh_steam`` 续期，并按原格式写回文件。
+
+    Returns:
+        ``(cookies, header)``：JSON 文件时 cookies 为更新后的列表，否则为 None；
+        header 为合并后的 Cookie 请求头。
+    """
+    kind, cookies, header = _load_cookie_source(path)
+    refresh_cookie = ssr.extract_refresh_cookie(header)
+    if not refresh_cookie:
+        raise SystemExit(
+            "错误：Cookie 中缺少 steamRefresh_steam，无法自动续期。\n"
+            "请重新运行 python scripts/get_curator_cookies.py 完成一次浏览器登录"
+            "（脚本会自动捕获刷新令牌）。")
+
+    proxy = get_http_proxy() or None
+    try:
+        result = ssr.refresh_store_session(refresh_cookie, proxy=proxy)
+    except ssr.RefreshError as e:
+        raise SystemExit(f"错误：自动续期失败：{e}")
+
+    pairs = ssr.parse_cookie_header(result.cookie)
+    access_cookie = pairs.get(ssr.STORE_COOKIE_NAME, "")
+    if not access_cookie:
+        raise SystemExit("错误：自动续期未返回新的 steamLoginSecure，请重新登录")
+    sessionid = pairs.get("sessionid", "")
+    merged = ssr.merge_store_cookie(
+        header,
+        access_cookie=access_cookie,
+        sessionid=sessionid,
+        refresh_cookie=result.refresh_cookie,
+    )
+
+    if kind == "json" and isinstance(cookies, list):
+        updated = ssr.update_cookie_list(
+            cookies,
+            access_cookie=access_cookie,
+            sessionid=sessionid,
+            refresh_cookie=result.refresh_cookie,
+            expires_at=result.expires_at,
+        )
+        ssr.atomic_write(
+            path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
+        cookies = updated
+    else:
+        ssr.atomic_write(path, merged + "\n")
+        cookies = None
+
+    print(f"[refresh] 已用刷新令牌续期并写回 → {path}")
+    expires_at = result.expires_at or ssr.cookie_expires_at(merged)
+    _print_header_expiry(expires_at)
+    return cookies, merged
+
+
+def _print_header_expiry(expires_at: int) -> None:
+    """打印访问令牌的过期时间。"""
+    if expires_at <= 0:
+        print("[expiry] 未能解析新令牌的过期时间（由 Steam 服务端决定失效）")
+        return
+    remaining = expires_at - time.time()
+    if remaining <= 0:
+        print("[expiry] 新令牌已过期（请立即重试）")
+    else:
+        print(f"[expiry] 新 steamLoginSecure 约 {remaining / 86400:.1f} 天后失效")
 
 
 def _print_expiry(cookies: list[dict]) -> None:
@@ -173,15 +269,19 @@ def _write_env(header: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="从 Playwright cookie JSON 生成 requests 用的 Cookie 请求头")
+        description="从鉴赏家 Cookie 文件生成 requests 用的 Cookie 请求头（支持自动续期）")
     parser.add_argument(
         "--cookie-file",
         default="",
-        help="Playwright 格式 cookie JSON 路径（默认读取 CURATOR_COOKIE_FILE）")
+        help="Cookie 文件路径（JSON 数组或 Cookie 头文本；默认读取 CURATOR_COOKIE_FILE）")
     parser.add_argument(
         "--refresh",
         action="store_true",
-        help="先用 Playwright 打开鉴赏家后台并写回刷新后的 cookie")
+        help="用 steamRefresh_steam 通过 requests 自动续期并写回文件（推荐，无需 Playwright）")
+    parser.add_argument(
+        "--browser-refresh",
+        action="store_true",
+        help="旧行为：用 Playwright 打开鉴赏家后台刷新 cookie（需要浏览器）")
     parser.add_argument(
         "--write-env",
         action="store_true",
@@ -192,23 +292,32 @@ def main() -> None:
         help="可选：把 Cookie 请求头写入指定文件（例如交给服务器部署流程）")
     args = parser.parse_args()
 
+    if args.refresh and args.browser_refresh:
+        raise SystemExit("错误：--refresh 与 --browser-refresh 不能同时使用")
+
     raw_path = args.cookie_file or _read_dotenv("CURATOR_COOKIE_FILE")
     if not raw_path:
         raise SystemExit(
-            "错误：未配置 CURATOR_COOKIE_FILE，请用 --cookie-file 指定 cookie JSON 路径")
+            "错误：未配置 CURATOR_COOKIE_FILE，请用 --cookie-file 指定 cookie 文件路径")
     cookie_path = _resolve_path(raw_path)
 
+    cookies: Any = None
     if args.refresh:
-        cookies = refresh_cookie_file(cookie_path, _curator_url())
+        cookies, header = token_refresh_cookie_file(cookie_path)
+    elif args.browser_refresh:
+        cookies = browser_refresh_cookie_file(cookie_path, _curator_url())
+        header = build_cookie_header(cookies)
     else:
-        cookies = _load_cookies(cookie_path)
+        kind, cookies, header = _load_cookie_source(cookie_path)
+        if kind != "json":
+            cookies = None
 
-    header = build_cookie_header(cookies)
     if not header:
         raise SystemExit(
             "错误：未能从 cookie 文件生成 Cookie 请求头（文件为空或缺少 Steam cookie）")
 
-    _print_expiry(cookies)
+    if isinstance(cookies, list):
+        _print_expiry(cookies)
     if args.out:
         out_path = _resolve_path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,7 +332,14 @@ def main() -> None:
     print(header)
     print("=" * 72)
     print()
-    print("提示：无 Playwright 的服务器无法自行续期，请在 cookie 过期前重跑本脚本。")
+    if args.refresh:
+        print("提示：已自动续期。带有 steamRefresh_steam 的服务器可持续续期，"
+              "无需再次手动更新。")
+    elif args.browser_refresh:
+        print("提示：已用 Playwright 刷新。若服务器无法运行 Playwright，"
+              "可直接部署该 Cookie 头；此后可用 --refresh 自动续期。")
+    else:
+        print("提示：无 Playwright 的服务器可用 --refresh 以刷新令牌自动续期。")
 
 
 if __name__ == "__main__":
