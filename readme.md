@@ -235,6 +235,20 @@ CURATOR_ID=你的鉴赏家ID
 
 > **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先取 `CURATOR_COOKIE`，否则从 `CURATOR_COOKIE_FILE`（Playwright JSON）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时运行（无需启动浏览器）。另外，即使 `PLAYWRIGHT_ENABLED=true`，只要浏览器启动或抓取失败（如未执行 `playwright install chromium`），pending 也会自动回落到 requests。
 
+**服务器无法运行 Playwright（性能不足）：**
+
+在能运行 Playwright 的机器上生成 Cookie 请求头，再放到服务器 `.env`：
+
+```bash
+# 用现有 CURATOR_COOKIE_FILE 打开鉴赏家后台，刷新 cookie 并输出 Cookie 请求头
+python scripts/export_cookie_header.py --refresh
+
+# 或者同时写回本机 .env 的 CURATOR_COOKIE
+python scripts/export_cookie_header.py --refresh --write-env
+```
+
+把输出的 `CURATOR_COOKIE=...` 整行配置到服务器的 `.env` 即可（`pending` 优先使用它）。cookie 有效期由 Steam 服务端决定，无法永久续期，请在过期前重跑脚本；若某台机器能运行 Playwright，bot 每次成功抓取后会自动把刷新过的 cookie 写回 `CURATOR_COOKIE_FILE`。
+
 **命令：**
 
 | 命令 | 说明 |
@@ -455,6 +469,7 @@ foxMeido/
 ├── scripts/              # 工具脚本
 │   ├── get_steam_cookies.py    # 获取 Playwright 格式的 Steam cookie
 │   ├── get_curator_cookies.py  # 获取鉴赏家后台 Playwright cookie
+│   ├── export_cookie_header.py # 从 Playwright cookie 生成 requests 用 Cookie 请求头（可 --refresh 续期）
 │   ├── fix_curator_db.py       # 修复 curator 数据库 first_seen_at 记录
 │   ├── migrate_db.py           # NocoDB ↔ SQLite 双向迁移
 │   ├── steam_store_api.md      # Steam Store API 参考（appdetails / 多区比价用）

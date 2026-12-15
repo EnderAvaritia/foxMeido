@@ -536,6 +536,7 @@ async def _fetch_pending_with_playwright(url: str, cookie_file: str) -> str:
                 "请重新运行 python scripts/get_curator_cookies.py")
 
         html = await page.content()
+        await _save_refreshed_cookies(context, cookie_file)
         return html
 
     except CookieExpiredError:
@@ -545,6 +546,28 @@ async def _fetch_pending_with_playwright(url: str, cookie_file: str) -> str:
         raise RuntimeError(f"Playwright 抓取 pending 页面失败: {e}") from e
     finally:
         await context.close()
+
+
+async def _save_refreshed_cookies(context, cookie_file: str) -> None:
+    """
+    把 Playwright 会话刷新后的 cookie 写回 CURATOR_COOKIE_FILE。
+
+    Steam 访问页面时会轮换 sessionid / steamLoginSecure；写回文件可让具备
+    Playwright 的机器上 cookie 持续保鲜。无 Playwright 的服务器仍需用
+    ``scripts/export_cookie_header.py --refresh`` 在别处生成后更新 CURATOR_COOKIE。
+    """
+    try:
+        cookies = await context.cookies()
+        if not cookies:
+            return
+        fpath = Path(cookie_file)
+        if not fpath.is_absolute():
+            fpath = BASE_DIR / fpath
+        fpath.write_text(
+            json.dumps(cookies, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.info("已刷新并写回 cookie 文件: %s（%d 个）", fpath, len(cookies))
+    except Exception as e:
+        logger.warning("写回 cookie 文件失败（已忽略）: %s", e)
 
 
 # ── requests 降级路径 ────────────────────────────────────────────

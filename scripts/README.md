@@ -8,6 +8,7 @@
 | [steam_reviews.py](#steam_reviewspy--评测鉴赏家链接提取) | 提取用户评测中的鉴赏家链接，输出 CSV |
 | [get_curator_cookies.py](#get_curator_cookiespy--获取鉴赏家后台-cookie) | 获取鉴赏家后台 Cookie（Playwright） |
 | [get_steam_cookies.py](#get_steam_cookiespy--获取-steam-商店-cookie) | 获取 Steam 商店 Cookie（Playwright） |
+| [export_cookie_header.py](#export_cookie_headerpy--生成-requests-用-cookie-请求头) | 从 Playwright cookie 生成 requests 用 Cookie 请求头（可 `--refresh` 续期） |
 | [fix_curator_db.py](#fix_curator_dbpy--修复鉴赏家数据库) | 修复鉴赏家数据库 |
 | [Steam Store API 参考](#steam-store-api-参考) | 非官方 API `appdetails` 文档 |
 
@@ -194,6 +195,44 @@ python scripts/get_steam_cookies.py
 - 需要已安装 playwright：`pip install playwright && playwright install chromium`
 - cookie 包含 `steamLoginSecure`（登录态），请勿泄露此文件
 - `data/cookies/` 已在 `.gitignore` 中，不会提交到仓库
+
+---
+
+## export_cookie_header.py — 生成 requests 用 Cookie 请求头
+
+把 Playwright 格式的 cookie JSON 转成 `Cookie:` 请求头，供**无法运行 Playwright** 的服务器使用（例如性能不足的小鸡）。用于 `pending` 鉴赏家监控的 `CURATOR_COOKIE`。
+
+### 用法
+
+```bash
+# 仅从现有 CURATOR_COOKIE_FILE 生成 Cookie 请求头
+python scripts/export_cookie_header.py
+
+# 先用 Playwright 打开鉴赏家后台（确认未过期并刷新 sessionid/steamLoginSecure），再输出
+python scripts/export_cookie_header.py --refresh
+
+# 刷新后直接写回本机 .env 的 CURATOR_COOKIE
+python scripts/export_cookie_header.py --refresh --write-env
+
+# 指定 cookie 文件 / 输出到文件
+python scripts/export_cookie_header.py \
+    --cookie-file data/cookies/curator_playwright.json --out data/cookies/curator_cookie.txt
+```
+
+### 参数
+
+| 参数 | 说明 |
+|---|---|
+| `--cookie-file` | Playwright 格式 cookie JSON 路径（默认读取 `CURATOR_COOKIE_FILE`） |
+| `--refresh` | 先用 Playwright 打开鉴赏家后台并写回刷新后的 cookie；过期会报错 |
+| `--write-env` | 把生成的 Cookie 请求头写入 `.env` 的 `CURATOR_COOKIE` |
+| `--out FILE` | 额外把 Cookie 请求头写入指定文件（便于部署分发） |
+
+### 注意
+
+- Cookie 请求头包含登录态，**请勿提交到仓库或发到公开群**
+- 有效期由 Steam 服务端决定，无法永久续期；请在过期前重跑脚本
+- 若有机器能运行 Playwright，bot 每次成功抓取 pending 后会自动把刷新过的 cookie 写回 `CURATOR_COOKIE_FILE`
 
 ---
 
