@@ -171,7 +171,8 @@ def get_config() -> dict[str, Any]:
     enabled = _read_dotenv("CURATOR_ENABLED") in ("true", "1", "yes")
     sync_remain = _read_dotenv("CURATOR_SYNC_REMAIN") in ("true", "1", "yes")
     # 自动续期：默认开启；提前 N 小时刷新（默认 12 小时）
-    cookie_refresh = _read_dotenv("CURATOR_COOKIE_REFRESH") not in ("false", "0", "no")
+    refresh_raw = _read_dotenv("CURATOR_COOKIE_REFRESH").strip().lower()
+    cookie_refresh = refresh_raw not in ("false", "0", "no")
     before_raw = _read_dotenv("CURATOR_COOKIE_REFRESH_BEFORE_HOURS")
     try:
         cookie_refresh_before_hours = int(before_raw) if before_raw else 12
