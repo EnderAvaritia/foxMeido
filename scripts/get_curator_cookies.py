@@ -77,6 +77,36 @@ def goto_curator(page, url: str, attempts: int = 3) -> bool:
     return False
 
 
+def _wait_for_refresh_cookie(context, timeout_s: float = 10.0,
+                             poll_interval: float = 0.5) -> bool:
+    """
+    登录后轮询等待长期刷新令牌 ``steamRefresh_steam`` 出现。
+
+    Steam 通常在拿到 ``steamLoginSecure`` 稍后才下发 ``steamRefresh_steam``；
+    该令牌是服务器用 requests 自动续期的前提，若缺失需在有限窗口内继续轮询。
+
+    Args:
+        context: Playwright BrowserContext。
+        timeout_s: 最多等待秒数。
+        poll_interval: 轮询间隔秒数。
+
+    Returns:
+        True 表示已拿到非空刷新令牌，False 表示超时仍未出现。
+    """
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        try:
+            cookies = context.cookies()
+        except Exception:
+            cookies = []
+        if any(c.get("name") == "steamRefresh_steam" and c.get("value")
+               for c in cookies):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_interval)
+
+
 def main():
     try:
         from playwright.sync_api import sync_playwright
@@ -165,11 +195,21 @@ def main():
         print(f"[playwright] 已导航到鉴赏家后台。请确认页面加载正常，然后按 Enter 保存 cookie ...")
         input()
 
+        # Steam 会延迟下发长期刷新令牌 steamRefresh_steam，它是自动续期的前提；
+        # 在有限窗口内轮询，拿到即保存，超时则保存现有 cookie 并提示。
+        print("[playwright] 正在等待长期刷新令牌 steamRefresh_steam（用于自动续期）...")
+        has_refresh = _wait_for_refresh_cookie(context)
         cookies = context.cookies()
         with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
             json.dump(cookies, f, ensure_ascii=False, indent=2)
 
         print(f"\n[OK] 已保存 {len(cookies)} 个 cookie 到 {OUTPUT_FILE}")
+        if has_refresh:
+            print("[OK] 已捕获 steamRefresh_steam，服务器可据此自动续期。")
+        else:
+            print()
+            print("⚠️  未捕获到 steamRefresh_steam：无 Playwright 的服务器将无法自动续期。")
+            print("   请重试登录（保持页面停留片刻后回车），或稍后重新运行本脚本。")
         print()
         print("下一步：在 .env 中添加以下配置：")
         print(f'  CURATOR_COOKIE_FILE=data/cookies/curator_playwright.json')

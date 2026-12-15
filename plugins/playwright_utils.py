@@ -24,6 +24,11 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from plugins.env_utils import get_http_proxy, get_proxies, _read_dotenv
 from plugins.error_logger import log_error
+from plugins.steam_session_refresh import (
+    CookieHeaderError,
+    extract_cookie as _extract_cookie_text,
+    validate_cookie_header as _validate_cookie_header,
+)
 
 # Playwright Cookie JSON 中视为"Steam 相关"的域名关键字（用于转 Cookie 请求头）
 _STEAM_COOKIE_DOMAINS = ("steampowered.com", "steamcommunity.com")
@@ -49,6 +54,23 @@ def _get_cookie_file_path() -> str:
     return _cookie_file_path
 
 
+def _cookie_domain_priority(domain: str) -> int:
+    """返回 Cookie 域在 store 优先策略下的优先级（数值越大越优先）。
+
+    Steam 会按域下发不同的 ``steamLoginSecure``：鉴赏家后台
+    ``curator/{id}/admin/*`` 只认 store 作用域的值，若按“后者覆盖”取值可能
+    取到 community / login 域的令牌，导致后台被重定向到公开页。
+    """
+    domain = str(domain or "").lower()
+    if "store.steampowered.com" in domain:
+        return 3
+    if domain in (".steampowered.com", "steampowered.com"):
+        return 2
+    if "steampowered.com" in domain:
+        return 1
+    return 0
+
+
 def build_cookie_header(
     cookies: list[dict],
     domain_keywords: tuple[str, ...] = _STEAM_COOKIE_DOMAINS,
@@ -62,12 +84,14 @@ def build_cookie_header(
       ``domain_keywords`` 为空时保留全部；
     - 跳过已过期的 cookie（``expires`` 为正数且早于当前时间）；
       ``expires`` 缺失 / -1 / 0 视为 session cookie，保留；
-    - 同名 cookie 去重，后者覆盖前者。
+    - 同名 cookie 按域优先级择值：``store.steampowered.com`` 最高，其次
+      ``.steampowered.com`` / ``steampowered.com``，再次其他 ``*steampowered.com``；
+      同优先级内后者覆盖前者。输出顺序按名称首次出现的先后。
 
     Returns:
         str: 形如 ``"name1=value1; name2=value2"`` 的 Cookie 头；无可用项返回空串。
     """
-    by_name: dict[str, str] = {}
+    best: dict[str, tuple[int, str]] = {}
     now = time.time()
     for cookie in cookies:
         if not isinstance(cookie, dict):
@@ -82,13 +106,19 @@ def build_cookie_header(
             domain = str(cookie.get("domain", "")).lower()
             if not any(keyword in domain for keyword in domain_keywords):
                 continue
+        else:
+            domain = str(cookie.get("domain", ""))
         expires = cookie.get("expires")
         if isinstance(expires, (int, float)) and not isinstance(expires, bool):
             if expires > 0 and expires < now:
                 # 已过期
                 continue
-        by_name[name] = value
-    return "; ".join(f"{name}={value}" for name, value in by_name.items())
+        priority = _cookie_domain_priority(domain)
+        current = best.get(name)
+        # 同优先级时值更新为最后一次出现，位置保持首次插入的先后
+        if current is None or priority >= current[0]:
+            best[name] = (priority, value)
+    return "; ".join(f"{name}={value}" for name, (_, value) in best.items())
 
 
 def cookie_file_to_header(
@@ -96,7 +126,13 @@ def cookie_file_to_header(
     domain_keywords: tuple[str, ...] = _STEAM_COOKIE_DOMAINS,
 ) -> str:
     """
-    读取 Playwright cookie JSON 文件并转换为 requests 用的 Cookie 请求头。
+    读取 Cookie 文件并转换为 requests 用的 Cookie 请求头。
+
+    支持两种文件格式：
+
+    - Playwright 风格 JSON 数组：按域优先级转换（原行为）；
+    - 纯文本 Cookie 请求头：直接当作 Cookie 文本，兼容 ``Cookie:`` 前缀与
+      cURL 形式，规范化并校验后返回。
 
     Args:
         rel_path: Cookie 文件路径。相对路径按项目根目录解析，绝对路径按原样使用；
@@ -104,7 +140,7 @@ def cookie_file_to_header(
         domain_keywords: 只保留 domain 命中这些关键字的 cookie（空表示全部）。
 
     Returns:
-        str: Cookie 请求头；路径缺失 / 文件不存在 / JSON 非法 / 非数组时返回空串
+        str: Cookie 请求头；路径缺失 / 文件不存在 / 内容无效时返回空串
         （只记录错误日志，不抛异常）。
     """
     path = rel_path or _get_cookie_file_path()
@@ -116,18 +152,34 @@ def cookie_file_to_header(
         log_error("cookie_file_to_header", f"Cookie 文件不存在: {fpath}", exc_info=False)
         return ""
     try:
-        with open(fpath, "r", encoding="utf-8") as f:
-            cookies = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        log_error("cookie_file_to_header", f"读取/解析 Cookie 文件失败: {fpath} {e}")
+        with open(fpath, "r", encoding="utf-8-sig") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        log_error("cookie_file_to_header", f"读取 Cookie 文件失败: {fpath} {e}")
         return ""
-    if not isinstance(cookies, list):
+
+    # 先尝试 JSON 数组（Playwright 格式），失败则按纯文本 Cookie 头处理
+    try:
+        cookies = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        cookies = None
+    if isinstance(cookies, list):
+        return build_cookie_header(cookies, domain_keywords)
+
+    try:
+        header = _extract_cookie_text(text)
+        _validate_cookie_header(header)
+    except CookieHeaderError as e:
+        log_error("cookie_file_to_header", f"Cookie 文本不可用: {fpath} {e}")
+        return ""
+    if not header or "=" not in header:
         log_error(
             "cookie_file_to_header",
-            f"Cookie 文件格式错误：需要 JSON 数组，得到 {type(cookies).__name__}",
+            f"Cookie 文件既不是 JSON 数组，也不是有效 Cookie 文本: {fpath}",
+            exc_info=False,
         )
         return ""
-    return build_cookie_header(cookies, domain_keywords)
+    return header
 
 
 def get_headless() -> bool:
