@@ -470,6 +470,21 @@ python scripts/fix_curator_db.py
 | `PAINT_MAX_PROMPT_LENGTH` | `1000` | 提示词最大字符数 |
 | `PAINT_MAX_IMAGE_BYTES` | `10485760` | 生成图片最大字节数（默认 10 MiB） |
 
+### 消息归档（可选，默认关闭）
+
+开启后会归档收到的群聊/私聊文本消息到独立 SQLite（`data/db/message_archive.db`），并建立 FTS5 全文索引。搜索仅在当前群聊/私聊范围内进行；SQLite 不支持 FTS5 或查询过短时自动回退 `LIKE`。
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `MESSAGE_ARCHIVE_ENABLED` | `false` | 是否启用消息归档 |
+| `MESSAGE_ARCHIVE_DB_PATH` | `data/db/message_archive.db` | 归档 SQLite 路径 |
+| `MESSAGE_ARCHIVE_MAX_RESULTS` | `5` | 搜索/最近消息返回条数（最大 20） |
+
+```text
+archive <关键字>
+archive
+```
+
 ### pi 调用（可选，默认关闭）
 
 在 QQ 里调用 [pi](https://github.com/earendil-works/pi) 命令行 AI agent。`pi` 以**完整 agent**模式运行（可读写文件、执行 shell 命令），在**服务器当前工作目录**下工作。
@@ -537,6 +552,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `calendar` | `cale` `愿望单` `冤枉单` `任务` | `plugins/calendar.py` | Steam 个人日历截图 |
 | `finder <url>` | — | `plugins/finder.py` | 通用页面截图 |
 | `prase <文本/链接>` | — | `plugins/prase.py` | 从文本中提取 Steam AppID（辅助调试） |
+| `archive [关键字]` | `消息归档` `搜索记录` | `plugins/message_archive/` | 搜索当前会话归档消息；不带关键字显示最近消息（默认关闭） |
 | `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动） |
 | `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
@@ -626,6 +642,9 @@ foxMeido/
     │   ├── __init__.py   #   paint 命令入口
     │   ├── config.py     #   配置读取
     │   └── service.py    #   Images API 调用与冷却限制
+    ├── message_archive/  # 消息归档 + FTS5 搜索（默认关闭，archive 命令）
+    │   ├── __init__.py   #   归档 matcher 与 archive 命令
+    │   └── store.py      #   SQLite / FTS5 存储与 LIKE 回退
     ├── pi.py             # 调用 pi 命令行 AI agent（完整 agent + 白名单鉴权，默认关闭）
     └── db/                 # 数据库抽象层（sqlite / noco 双后端指令）
         ├── __init__.py     #   抽象层：DatabaseBackend 接口 + get_backend() 工厂
