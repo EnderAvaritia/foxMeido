@@ -63,6 +63,8 @@ def _segments_to_text(segments: list[Any]) -> str:
         seg_type, data = _segment_parts(segment)
         if seg_type == "text":
             parts.append(str(data.get("text") or ""))
+        elif seg_type == "markdown":
+            parts.append(str(data.get("content") or data.get("text") or ""))
         elif seg_type in ("image", "mface"):
             parts.append("[图片]")
         elif seg_type == "face":

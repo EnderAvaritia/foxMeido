@@ -120,8 +120,69 @@ def nickname(event: Any) -> str:
     return str(user_id(event))
 
 
+def _segment_type_and_data(segment: Any) -> tuple[str, dict[str, Any]]:
+    """读取消息段的类型与数据，兼容对象与 dict 两种形态。"""
+
+    if isinstance(segment, dict):
+        seg_type = str(segment.get("type") or "")
+        data = segment.get("data")
+        return seg_type, data if isinstance(data, dict) else {}
+    seg_type = str(getattr(segment, "type", "") or "")
+    data = getattr(segment, "data", None)
+    return seg_type, data if isinstance(data, dict) else {}
+
+
+def _markdown_plaintext(event: Any) -> str | None:
+    """提取包含 Markdown 消息段的文本；不含 Markdown 时返回 None。
+
+    Milky 的 Markdown 段不属于 text 段，``get_plaintext()`` / 
+    ``extract_plain_text()`` 会丢弃它。这里把 text 与 markdown 段按原顺序
+    拼接，避免 AI 对话、引用摘要和消息归档看不到富文本内容。
+    """
+
+    message = None
+    getter = getattr(event, "get_message", None)
+    if callable(getter):
+        try:
+            message = getter()
+        except (ValueError, TypeError, AttributeError, KeyError):
+            message = None
+    if message is None:
+        message = getattr(event, "message", None)
+    if message is None or isinstance(message, (str, bytes)):
+        return None
+
+    try:
+        segments = list(message)
+    except TypeError:
+        return None
+
+    parts: list[str] = []
+    found_markdown = False
+    for segment in segments:
+        seg_type, data = _segment_type_and_data(segment)
+        if seg_type == "markdown":
+            content = data.get("content")
+            if content is None:
+                content = data.get("text")
+            if isinstance(content, str):
+                found_markdown = True
+                parts.append(content)
+        elif seg_type == "text":
+            text = data.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+    if not found_markdown:
+        return None
+    return "".join(parts).strip()
+
+
 def plaintext(event: Any) -> str:
     """提取消息纯文本，兼容各适配器的 MessageEvent。"""
+
+    markdown_text = _markdown_plaintext(event)
+    if markdown_text is not None:
+        return markdown_text
 
     getter = getattr(event, "get_plaintext", None)
     if callable(getter):

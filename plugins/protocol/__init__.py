@@ -25,8 +25,10 @@ from .identity import (
 )
 from .messaging import (
     MessageLike,
+    RichText,
     export,
     image,
+    markdown,
     plaintext_of,
     text,
 )
@@ -46,6 +48,7 @@ __all__ = [
     "ChatRef",
     "MessageLike",
     "MessageRef",
+    "RichText",
     "ReactionOps",
     "Received",
     "SendError",
@@ -58,6 +61,7 @@ __all__ = [
     "image",
     "is_group_event",
     "is_send_exception",
+    "markdown",
     "message_ref",
     "nickname",
     "plaintext",

@@ -417,6 +417,7 @@ python scripts/fix_curator_db.py
 - 若同时启用 AI 生图（`PAINT_ENABLED=true` 且配置完整），对话模型可通过 `generate_image` 工具在回复中直接发图（需要模型支持 function calling）
 - 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）
+- 入站的 Milky `markdown` 消息段会被提取文本，用于引用摘要、对话与消息归档；设置 `CHAT_MARKDOWN_ENABLED=true` 后，AI 的纯文本回复会尝试以 Milky 原生 Markdown 发送，其他协议或发送失败时自动降级为纯文本（含图片回复保持文本+图片）
 
 **配置（`.env`）：**
 
@@ -440,6 +441,7 @@ python scripts/fix_curator_db.py
 | `CHAT_MAX_TOOL_CALLS` | `4` | 单轮最多执行的工具调用数 |
 | `CHAT_TOOL_TIMEOUT_SECONDS` | `30` | 单个工具调用超时秒数 |
 | `CHAT_STEAM_TOOLS_ENABLED` | `true` | 是否向模型提供 Steam 只读工具 |
+| `CHAT_MARKDOWN_ENABLED` | `false` | AI 纯文本回复尝试使用原生 Markdown（Milky 生效；其他协议/失败时降级纯文本） |
 | `CHAT_VISION_ENABLED` | `false` | 是否启用图片理解（需模型支持多模态输入） |
 | `CHAT_VISION_MAX_IMAGES` | `2` | 单条消息最多携带的图片数（1-4） |
 | `CHAT_VISION_MAX_IMAGE_BYTES` | `5242880` | 单张图片最大字节数（默认 5 MiB） |
