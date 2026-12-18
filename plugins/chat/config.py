@@ -23,7 +23,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from plugins.env_utils import _env_bool, _read_dotenv
+from plugins.env_utils import _env_bool, _env_float, _env_int, _read_dotenv
 
 # 项目根目录：此文件位于 plugins/chat/，往上级 2 层
 _PROJECT_ROOT: str = os.path.dirname(
@@ -62,28 +62,26 @@ class ChatConfig:
         return bool(self.api_base and self.api_key and self.model)
 
 
-def _int_env(key: str, default: int, *, minimum: int = 0) -> int:
+def _int_env(
+    key: str,
+    default: int,
+    *,
+    minimum: int = 0,
+    maximum: int | None = None,
+) -> int:
     """读取整数配置；非法值回退默认值。"""
-    raw = _read_dotenv(key)
-    if not raw:
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        return default
-    return max(value, minimum)
+    return _env_int(key, default, minimum=minimum, maximum=maximum)
 
 
-def _float_env(key: str, default: float, *, minimum: float = 0.1) -> float:
-    """读取浮点配置；非法值回退默认值。"""
-    raw = _read_dotenv(key)
-    if not raw:
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        return default
-    return max(value, minimum)
+def _float_env(
+    key: str,
+    default: float,
+    *,
+    minimum: float = 0.1,
+    maximum: float | None = None,
+) -> float:
+    """读取浮点配置；拒绝 NaN/Inf，非法值回退默认值。"""
+    return _env_float(key, default, minimum=minimum, maximum=maximum)
 
 
 def parse_group_ids(raw: str) -> frozenset[int]:
@@ -110,10 +108,10 @@ def get_chat_config() -> ChatConfig:
         api_key=_read_dotenv("CHAT_API_KEY").strip(),
         model=(_read_dotenv("CHAT_MODEL") or DEFAULT_MODEL).strip(),
         system_prompt=_read_dotenv("CHAT_SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT,
-        max_history=_int_env("CHAT_MAX_HISTORY", 12),
-        timeout=_float_env("CHAT_TIMEOUT", 60.0),
-        max_output=_int_env("CHAT_MAX_OUTPUT", 2000),
-        max_tokens=_int_env("CHAT_MAX_TOKENS", 1024, minimum=1),
+        max_history=_int_env("CHAT_MAX_HISTORY", 12, maximum=200),
+        timeout=_float_env("CHAT_TIMEOUT", 60.0, minimum=1.0, maximum=600.0),
+        max_output=_int_env("CHAT_MAX_OUTPUT", 2000, maximum=20000),
+        max_tokens=_int_env("CHAT_MAX_TOKENS", 1024, minimum=1, maximum=65536),
         allow_groups=parse_group_ids(_read_dotenv("CHAT_ALLOW_GROUPS")),
         db_path=db_path,
     )

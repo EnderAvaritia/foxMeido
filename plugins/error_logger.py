@@ -37,6 +37,8 @@ from typing import Any
 
 import requests
 
+from plugins.env_utils import _read_dotenv
+
 # 项目根目录定位：此文件位于 plugins/error_logger.py，往上级 2 层
 _PROJECT_ROOT: str = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _LOG_DIR: str = os.path.join(_PROJECT_ROOT, "log")
@@ -45,33 +47,6 @@ os.makedirs(_LOG_DIR, exist_ok=True)
 # ── ntfy 配置（惰性加载，避免导入时 dotenv 未就绪）───────────────
 
 _NTFY_CONFIG: dict[str, str] | None = None
-
-
-def _read_dotenv(key: str) -> str:
-    """
-    从 .env 文件读取变量（不依赖 python-dotenv）。
-    先查 os.environ（兼容已加载 dotenv 的环境），再手动解析 .env 文件。
-    """
-    val = os.environ.get(key, "")
-    if val:
-        return val
-    env_path = os.path.join(_PROJECT_ROOT, ".env")
-    if not os.path.isfile(env_path):
-        return ""
-    try:
-        with open(env_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" not in line:
-                    continue
-                k, _, v = line.partition("=")
-                if k.strip() == key:
-                    return v.strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return ""
 
 
 def _get_ntfy_config() -> dict[str, str] | None:
