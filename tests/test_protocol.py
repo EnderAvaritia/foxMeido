@@ -334,6 +334,18 @@ def test_reaction_cleanup_onebot_group(monkeypatch):
     ]
 
 
+def test_reaction_cleanup_disabled_sends_nothing(monkeypatch):
+    from plugins import message_reaction
+
+    bot = _FakeBot("OneBot V11")
+    event = _ob11_event()
+    monkeypatch.setattr(message_reaction, "get_reaction_config", lambda: (False, "32", True))
+
+    assert asyncio.run(message_reaction.reaction_cleanup(bot, event)) is None
+    assert asyncio.run(message_reaction.send_reaction(bot, 20002, 333)) is False
+    assert bot.calls == []
+
+
 def test_reaction_cleanup_auto_remove(monkeypatch):
     from plugins import message_reaction
 
