@@ -20,6 +20,10 @@ config.py - AI 对话配置
     CHAT_MAX_TOOL_CALLS   单轮最多执行的工具调用数（默认 4）
     CHAT_TOOL_TIMEOUT_SECONDS 单个工具调用超时秒数（默认 30）
     CHAT_STEAM_TOOLS_ENABLED 是否向模型暴露 Steam 只读工具（默认 true）
+    CHAT_VISION_ENABLED   是否把图片作为多模态输入发送给模型（默认 false）
+    CHAT_VISION_MAX_IMAGES 单条消息最多携带的图片数（默认 2）
+    CHAT_VISION_MAX_IMAGE_BYTES 单张图片最大字节数（默认 5 MiB）
+    CHAT_VISION_TIMEOUT_SECONDS 图片下载超时秒数（默认 15）
     CHAT_ALLOW_GROUPS     允许的群号，逗号分隔（留空 = 所有群）
     CHAT_DB_PATH          对话历史 SQLite 路径（默认 data/db/chat.db）
 """
@@ -69,6 +73,10 @@ class ChatConfig:
     max_tool_calls: int = 4
     tool_timeout_seconds: float = 30.0
     steam_tools_enabled: bool = True
+    vision_enabled: bool = False
+    vision_max_images: int = 2
+    vision_max_image_bytes: int = 5 * 1024 * 1024
+    vision_timeout_seconds: float = 15.0
 
     @property
     def ready(self) -> bool:
@@ -145,4 +153,17 @@ def get_chat_config() -> ChatConfig:
             "CHAT_TOOL_TIMEOUT_SECONDS", 30.0, minimum=1.0, maximum=300.0
         ),
         steam_tools_enabled=_env_bool("CHAT_STEAM_TOOLS_ENABLED", "true"),
+        vision_enabled=_env_bool("CHAT_VISION_ENABLED", "false"),
+        vision_max_images=_int_env(
+            "CHAT_VISION_MAX_IMAGES", 2, minimum=1, maximum=4
+        ),
+        vision_max_image_bytes=_int_env(
+            "CHAT_VISION_MAX_IMAGE_BYTES",
+            5 * 1024 * 1024,
+            minimum=1024,
+            maximum=20 * 1024 * 1024,
+        ),
+        vision_timeout_seconds=_float_env(
+            "CHAT_VISION_TIMEOUT_SECONDS", 15.0, minimum=1.0, maximum=60.0
+        ),
     )
