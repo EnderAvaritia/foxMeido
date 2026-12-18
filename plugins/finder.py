@@ -15,7 +15,7 @@ from nonebot.rule import to_me
 from plugins.env_utils import get_http_proxy, get_proxies
 from plugins.error_logger import log_error
 from plugins.message_reaction import reaction_cleanup
-from plugins.net_utils import is_public_url, is_safe_public_url, is_safe_public_url_async
+from plugins.net_utils import is_safe_public_url, is_safe_public_url_async
 from plugins.playwright_utils import (
     _save_failure_screenshot,
     get_headless,
@@ -139,7 +139,7 @@ def _requests_image_fallback(url: str) -> bytes | None:
 async def take_screenshot(url: str):
     if not is_playwright_enabled():
         return await asyncio.to_thread(_requests_image_fallback, url)
-    if not is_public_url(url):
+    if not await is_safe_public_url_async(url):
         return None
     browser = None
     context = None
