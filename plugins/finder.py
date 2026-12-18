@@ -1,122 +1,111 @@
-from nonebot import on_command
-from nonebot.rule import to_me
-from nonebot.adapters import Message
-from nonebot.params import CommandArg
-# from nonebot.adapters.onebot.v11 import Bot, MessageEvent, MessageSegment
-try:
-    from nonebot.adapters.qq import MessageSegment
-except ImportError:
-    from nonebot.adapters.onebot.v11 import MessageSegment
+from __future__ import annotations
 
-import base64
 import asyncio
+from urllib.parse import urljoin
+
 import requests
 from bs4 import BeautifulSoup, Tag
 from playwright.async_api import async_playwright
-from urllib.parse import urljoin
 
-from plugins.env_utils import get_proxies, get_http_proxy
-from plugins.playwright_utils import get_headless, is_playwright_enabled, _save_failure_screenshot
-from plugins.steam_utils import extract_steam_id, get_header_image_bytes
+from nonebot import on_command
+from nonebot.adapters import Message
+from nonebot.params import CommandArg
+from nonebot.rule import to_me
+
+from plugins.env_utils import get_http_proxy, get_proxies
 from plugins.error_logger import log_error
 from plugins.message_reaction import reaction_cleanup
+from plugins.net_utils import is_public_url, is_safe_public_url, is_safe_public_url_async
+from plugins.playwright_utils import (
+    _save_failure_screenshot,
+    get_headless,
+    is_playwright_enabled,
+)
+from plugins.protocol import image, send
+from plugins.steam_utils import extract_steam_id, get_header_image_bytes
 
 finder = on_command("finder", rule=to_me(), aliases={"finder"}, priority=10, block=True)
+
+
+async def _validate_url(url: str) -> bool:
+    return await is_safe_public_url_async(url)
+
 
 @finder.handle()
 async def handle_function(bot, event, args: Message = CommandArg()):
     cleanup = await reaction_cleanup(bot, event)
-    # goodId = args.extract_plain_text()
-    # goodIdList = goodId.split()
-    # message = "\n".join(goodIdList)
-    # await finder.send(message)
-    
-    url = args.extract_plain_text()
-    print(url)
-    title = await fetch_title(url)
-    # await finder.send(title)
-    print(title)
-    # pic_base64 = await take_screenshot(url)
-    # print ("pic_base64")
-    # pic = MessageSegment.image(f'base64://{pic_base64}')
-    # await finder.send(pic)
-    # pic = MessageSegment.file_image(take_screenshot(url))
-    
-    pic_data = None
     try:
-        pic_data = await take_screenshot(url)
-    except Exception as e:
-        log_error("finder.handle_function", f"截图异常: {e}")
-    if not pic_data and is_playwright_enabled():
-        # Playwright 已启用但不可用/截图失败 → requests 图片回落
-        pic_data = await asyncio.to_thread(_requests_image_fallback, url)
-    if pic_data:
-        pic = MessageSegment.image(f"base64://{base64.b64encode(pic_data).decode()}")
-        print(type(pic_data))
-        print(type(pic))
-        await finder.send(pic)
-    else:
-        note = "（截图已禁用，且未找到可回落的图片）" if not is_playwright_enabled() else "（截图失败）"
-        await finder.send(f"{title}\n{note}")
-    if cleanup: await cleanup()
-    
-async def fetch_title(url: str) -> str:
+        url = args.extract_plain_text().strip()
+        if not await _validate_url(url):
+            await send("请输入合法的公网 http/https 链接", matcher=finder)
+            return
+
+        title = await fetch_title(url)
+        pic_data = None
+        try:
+            pic_data = await take_screenshot(url)
+        except Exception as e:
+            log_error("finder.handle_function", f"截图异常: {e}")
+        if not pic_data and is_playwright_enabled():
+            pic_data = await asyncio.to_thread(_requests_image_fallback, url)
+        if pic_data:
+            await send(image(raw=pic_data), matcher=finder)
+        else:
+            note = (
+                "（截图已禁用，且未找到可回落的图片）"
+                if not is_playwright_enabled()
+                else "（截图失败）"
+            )
+            await send(f"{title}\n{note}", matcher=finder)
+    finally:
+        if cleanup:
+            await cleanup()
+
+
+def _fetch_title_sync(url: str) -> str:
     try:
-        # 发送HTTP GET请求
-        request_kwargs = {}
+        kwargs: dict = {"timeout": 15}
         proxy_cfg = get_proxies()
         if proxy_cfg:
-            request_kwargs["proxies"] = proxy_cfg
-            request_kwargs["verify"] = False
-        response = requests.get(url, **request_kwargs)
+            kwargs["proxies"] = proxy_cfg
+        response = requests.get(url, **kwargs)
         response.raise_for_status()
-        print(response.status_code)
-
-        # 解析网页内容
-        soup = BeautifulSoup(response.content, 'html.parser')
-
-        # 提取<title>标签内容
-        title_tag = soup.find('title')
+        soup = BeautifulSoup(response.content, "html.parser")
+        title_tag = soup.find("title")
         if title_tag:
-            return f"网页标题: {title_tag.string.strip()}"
-
+            return f"网页标题: {title_tag.get_text(strip=True)}"
         return "出现异常"
     except requests.exceptions.RequestException as e:
         return f"请求出错: {e}"
-        
+
+
+async def fetch_title(url: str) -> str:
+    return await asyncio.to_thread(_fetch_title_sync, url)
+
+
 def _requests_image_fallback(url: str) -> bytes | None:
-    """
-    Playwright 禁用时，用 requests 抓取页面图片作为回落。
-
-    优先识别 Steam AppID 并用 Steam Store API 取封面图（与 idAuto 同款回落）；
-    识别不到或封面获取失败时，解析页面 ``<meta og:image>`` 或首个 ``img[src]``
-    并下载图片原始字节。
-
-    Returns:
-        bytes | None: 图片字节，全部失败返回 None。
-    """
+    """Playwright 禁用/失败时，用 requests 抓取页面图片作为回落。"""
     try:
         headers = {
-            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                           "AppleWebKit/537.36 (KHTML, like Gecko) "
-                           "Chrome/120.0.0.0 Safari/537.36"),
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            ),
         }
         proxies = get_proxies()
-        request_kwargs = {"headers": headers, "timeout": 30}
+        request_kwargs: dict = {"headers": headers, "timeout": 30}
         if proxies:
             request_kwargs["proxies"] = proxies
-            request_kwargs["verify"] = False
 
         appid = extract_steam_id(url)
         if appid:
-            print(f"[finder] 识别 Steam AppID={appid}，改用封面图回落")
             cover = get_header_image_bytes(appid)
             if cover:
                 return cover
 
         resp = requests.get(url, **request_kwargs)
         resp.raise_for_status()
-        # URL 本身就是图片时直接返回字节
         if "image" in resp.headers.get("Content-Type", "").lower():
             return resp.content
         soup = BeautifulSoup(resp.content, "html.parser")
@@ -133,11 +122,12 @@ def _requests_image_fallback(url: str) -> bytes | None:
                 src = img.get("src")
                 if isinstance(src, str):
                     image_url = src.strip()
-        # 跳过 data URI 等无法用 requests 下载的来源
         if not image_url or image_url.startswith("data:"):
             return None
 
         image_url = urljoin(resp.url, image_url)
+        if not is_safe_public_url(image_url):
+            return None
         img_resp = requests.get(image_url, **request_kwargs)
         img_resp.raise_for_status()
         return img_resp.content
@@ -148,41 +138,36 @@ def _requests_image_fallback(url: str) -> bytes | None:
 
 async def take_screenshot(url: str):
     if not is_playwright_enabled():
-        print("[finder] PLAYWRIGHT_ENABLED=false，改用 requests 回落")
         return await asyncio.to_thread(_requests_image_fallback, url)
+    if not is_public_url(url):
+        return None
+    browser = None
+    context = None
+    page = None
     async with async_playwright() as p:
-        print("p")
         try:
-            ctx_kwargs = {}
+            ctx_kwargs: dict = {}
             proxy = get_http_proxy()
             if proxy:
                 ctx_kwargs["proxy"] = {"server": proxy}
-            
             browser = await p.chromium.launch(headless=get_headless(), slow_mo=1000)
             context = await browser.new_context(**ctx_kwargs)
             page = await context.new_page()
-            print("new")
             await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            print("goto")
-
-            print("screenshot_bytes")
-            screenshot_bytes = await page.screenshot()
-            
-            print(type(screenshot_bytes))
-            
-            await browser.close()
-            
-            return screenshot_bytes
+            return await page.screenshot()
         except Exception as e:
             log_error("finder.take_screenshot", f"截图异常: {e}")
-            # 截图失败时尝试保存当前页面快照用于调试
-            page = locals().get('page')
-            if page:
+            if page is not None:
                 await _save_failure_screenshot(page, "finder")
-            try:
-                browser = locals().get('browser')
-                if browser:
-                    await browser.close()
-            except Exception:
-                pass
             return None
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass

@@ -2,10 +2,10 @@
 error_logger.py - 错误日志模块
 
 所有模块共用的错误日志工具。
-每次调用写一个时间戳文件到 logs/，方便回溯。
+每次调用写一个时间戳文件到 log/，方便回溯。
 
-log_error()  → logs/error_<时间戳>.log  （一般错误，如网络超时）
-log_crash()  → logs/crash_<时间戳>.log  （崩溃级错误，含 extra 上下文）
+log_error()  → log/error_<时间戳>.log  （一般错误，如网络超时）
+log_crash()  → log/crash_<时间戳>.log  （崩溃级错误，含 extra 上下文）
                + 可选 ntfy 推送（通过环境变量 CRASH_NTFY_SERVER / CRASH_NTFY_TOPIC 配置）。
 
 日志文件会自动记录触发错误的指令文本（如 "steamGoods 12345"），
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import traceback
 from datetime import datetime
 from typing import Any
@@ -128,10 +129,10 @@ def _write_log(
     exc_info: bool,
     extra: dict[str, Any] | None,
 ) -> str:
-    """写入时间戳日志文件的底层函数。"""
-    timestamp: str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    filename: str = f"{prefix}_{timestamp}.log"
-    filepath: str = os.path.join(_LOG_DIR, filename)
+    """写入时间戳日志文件的底层函数（微秒 + 独占创建避免同秒覆盖）。"""
+    now = datetime.now()
+    timestamp: str = now.strftime("%Y-%m-%d_%H-%M-%S")
+    os.makedirs(_LOG_DIR, exist_ok=True)
 
     lines: list[str] = [
         f"[{timestamp}] [{source}] {message}",
@@ -149,10 +150,22 @@ def _write_log(
         lines.append("Extra context:")
         for k, v in extra.items():
             lines.append(f"  {k}: {v}")
+    content = "\n".join(lines) + "\n"
 
+    base = f"{prefix}_{timestamp}_{now.microsecond:06d}"
+    for attempt in range(100):
+        suffix = "" if attempt == 0 else f"_{attempt}"
+        filepath = os.path.join(_LOG_DIR, f"{base}{suffix}.log")
+        try:
+            with open(filepath, "x", encoding="utf-8") as f:
+                f.write(content)
+            return filepath
+        except FileExistsError:
+            continue
+    # 极端情况下回退到时间戳 + 随机后缀
+    filepath = os.path.join(_LOG_DIR, f"{base}_{os.getpid()}.log")
     with open(filepath, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-
+        f.write(content)
     return filepath
 
 
@@ -209,5 +222,14 @@ def log_crash(
     """
     filepath = _write_log("crash", source, message, exc_info, extra)
     print(f"[CRASH] [{source}] {message} → {filepath}")
-    _push_ntfy(source, message, extra)
+    # ntfy 是网络 I/O，放到后台线程，避免阻塞事件循环
+    try:
+        threading.Thread(
+            target=_push_ntfy,
+            args=(source, message, extra),
+            daemon=True,
+            name="ntfy-crash-push",
+        ).start()
+    except Exception as exc:  # noqa: BLE001 - 推送失败不能影响错误日志本身
+        print(f"[ntfy] 启动推送线程失败: {exc}")
     return filepath

@@ -36,6 +36,8 @@ _STEAM_COOKIE_DOMAINS = ("steampowered.com", "steamcommunity.com")
 # 全局浏览器实例（模块级缓存，只启动一次）
 _playwright = None
 _browser = None
+_browser_lock: asyncio.Lock | None = None
+_shutdown_registered = False
 
 # Playwright Cookie 文件路径（懒加载）
 _cookie_file_path: str | None = None
@@ -237,12 +239,16 @@ async def _save_failure_screenshot(page, label: str) -> str | None:
     """
     try:
         fallback_bytes = await page.screenshot(timeout=15000)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"failed_screenshot_{label}_{ts}.png"
+        now = datetime.now()
+        ts = now.strftime("%Y%m%d_%H%M%S")
+        fname = f"failed_screenshot_{label}_{ts}_{now.microsecond:06d}.png"
         fpath = os.path.join(_get_log_dir(), fname)
-        with open(fpath, "wb") as f:
-            f.write(fallback_bytes)
-        print(f"[playwright] 截图失败，已保存当前页面快照 → {fpath}")
+
+        def _write() -> None:
+            with open(fpath, "wb") as f:
+                f.write(fallback_bytes)
+
+        await asyncio.to_thread(_write)
         log_error("_save_failure_screenshot", f"失败快照已保存: {fpath}", exc_info=False)
         return fpath
     except Exception as e2:
@@ -281,22 +287,86 @@ async def load_cookie_file(context) -> None:
         log_error("load_cookie_file", f"Cookie 加载异常: {e}")
 
 
+def _get_browser_lock() -> asyncio.Lock:
+    """惰性获取浏览器启动锁（避免并发首次启动竞态）。"""
+    global _browser_lock
+    if _browser_lock is None:
+        _browser_lock = asyncio.Lock()
+    return _browser_lock
+
+
+def _register_shutdown_once() -> None:
+    """注册进程关闭时清理浏览器。"""
+    global _shutdown_registered
+    if _shutdown_registered:
+        return
+    try:
+        from nonebot import get_driver
+
+        get_driver().on_shutdown(close_browser)
+        _shutdown_registered = True
+    except Exception:  # noqa: BLE001 - 测试或脚本环境没有 NoneBot driver
+        pass
+
+
+async def close_browser() -> None:
+    """关闭全局浏览器与 Playwright 进程，并清空缓存。"""
+    global _playwright, _browser
+    lock = _get_browser_lock()
+    async with lock:
+        browser, playwright = _browser, _playwright
+        _browser = None
+        _playwright = None
+    if browser is not None:
+        try:
+            await browser.close()
+        except Exception as exc:  # noqa: BLE001 - 关闭失败只记录
+            log_error("close_browser", f"关闭浏览器失败: {exc}", exc_info=False)
+    if playwright is not None:
+        try:
+            await playwright.stop()
+        except Exception as exc:  # noqa: BLE001
+            log_error("close_browser", f"停止 Playwright 失败: {exc}", exc_info=False)
+
+
 async def ensure_browser():
-    """确保浏览器已启动（全局缓存，多次调用只启动一次）。"""
+    """确保浏览器已启动（全局缓存 + 并发安全，多次调用只启动一次）。"""
     global _playwright, _browser
     if not is_playwright_enabled():
         # 全局杀开关：禁用时绝不启动浏览器（create_context / create_page 也会因此返回 None）
-        print("[playwright] PLAYWRIGHT_ENABLED=false，跳过浏览器启动")
         return False
     if _browser is not None:
-        return True
-    try:
-        _playwright = await async_playwright().start()
-        _browser = await _playwright.chromium.launch(headless=get_headless())
-        return True
-    except Exception as e:
-        log_error("ensure_browser", f"浏览器启动失败: {e}")
-        return False
+        try:
+            if _browser.is_connected():
+                return True
+        except Exception:  # noqa: BLE001 - 兼容 fake browser
+            return True
+        _browser = None
+
+    lock = _get_browser_lock()
+    async with lock:
+        if _browser is not None:
+            try:
+                if _browser.is_connected():
+                    return True
+            except Exception:  # noqa: BLE001
+                return True
+            _browser = None
+        try:
+            _playwright = await async_playwright().start()
+            _browser = await _playwright.chromium.launch(headless=get_headless())
+            _register_shutdown_once()
+            return True
+        except Exception as e:
+            log_error("ensure_browser", f"浏览器启动失败: {e}")
+            if _playwright is not None:
+                try:
+                    await _playwright.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            _playwright = None
+            _browser = None
+            return False
 
 
 async def create_context(
@@ -503,9 +573,9 @@ async def take_app_screenshot(appid: str) -> bytes | None:
     """
     print(f"[screenshot] take_app_screenshot: appid={appid}")
     if not is_playwright_enabled():
-        print(f"[screenshot] PLAYWRIGHT_ENABLED=false，使用 API 回落封面图: appid={appid}")
         from plugins.steam_utils import get_header_image_bytes
-        return get_header_image_bytes(appid)
+
+        return await asyncio.to_thread(get_header_image_bytes, appid)
     if not await ensure_browser():
         return None
 

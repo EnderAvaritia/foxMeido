@@ -1,20 +1,14 @@
-"""
-unfinished.py - 输出record表中未完成的内容
+"""unfinished.py - 输出 records 表中未完成评测的记录。"""
 
-功能：
-1. 查询record表中submitTime为null的记录
-2. 按userId排序
-3. 按用户分组输出未完成的游戏
-4. 输出格式：{username}未完成{gameName}：{getTime}
-"""
+from __future__ import annotations
+
+import asyncio
 
 from nonebot import on_command
-from nonebot.adapters import Message
-from nonebot.params import CommandArg
-from nonebot.adapters.onebot.v11 import Bot, MessageEvent, MessageSegment
 
 from plugins.db import get_backend
 from plugins.message_reaction import reaction_cleanup
+from plugins.protocol import send
 
 backend = get_backend()
 
@@ -22,7 +16,7 @@ unfinished = on_command("unfinished", aliases={"unfinished"}, priority=10, block
 
 
 def format_unfinished_output(records_data: dict) -> str:
-    """格式化未完成记录的输出"""
+    """格式化未完成记录的输出。"""
     if "error" in records_data:
         return f"获取记录失败: {records_data['error']}"
     if "list" not in records_data or not records_data["list"]:
@@ -30,16 +24,18 @@ def format_unfinished_output(records_data: dict) -> str:
 
     records = records_data["list"]
     user_records: dict[str, list[dict]] = {}
-    for r in records:
-        name = r.get("userName", "未知用户")
+    for record in records:
+        name = record.get("userName", "未知用户")
         user_records.setdefault(name, [])
-        user_records[name].append(r)
+        user_records[name].append(record)
 
     lines: list[str] = []
     for user_name, games in user_records.items():
         lines.append(f"用户{user_name}未完成：")
-        for g in games:
-            lines.append(f"{g.get('gameName', '未知游戏')}：{g.get('getTime', '未知时间')}")
+        for game in games:
+            lines.append(
+                f"{game.get('gameName', '未知游戏')}：{game.get('getTime', '未知时间')}"
+            )
         lines.append("")
 
     total = records_data.get("pageInfo", {}).get("totalRows", len(records))
@@ -48,12 +44,19 @@ def format_unfinished_output(records_data: dict) -> str:
 
 
 @unfinished.handle()
-async def handle_function(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
+async def handle_function(bot, event):
     cleanup = await reaction_cleanup(bot, event)
-    await unfinished.send("正在查询未完成的记录...")
-
-    records_data = backend.get_records("records", [("submitTime", "eq", None)], sort="userId")
-    output = format_unfinished_output(records_data)
-
-    if cleanup: await cleanup()
-    await unfinished.finish(output)
+    try:
+        await send("正在查询未完成的记录...", matcher=unfinished)
+        records_data = await asyncio.to_thread(
+            backend.get_records,
+            "records",
+            [("submitTime", "eq", None)],
+            sort="userId",
+        )
+        await send(
+            format_unfinished_output(records_data), matcher=unfinished, finish=True
+        )
+    finally:
+        if cleanup:
+            await cleanup()

@@ -26,6 +26,7 @@ Steam 鉴赏家待处理副本监控 - NoneBot2 插件
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -194,6 +195,11 @@ def get_config() -> dict[str, Any]:
         "cookie_refresh": cookie_refresh,
         "cookie_refresh_before_hours": cookie_refresh_before_hours,
     }
+
+
+async def get_config_async() -> dict[str, Any]:
+    """在线程中读取配置，避免同步探测鉴赏家名称时阻塞事件循环。"""
+    return await asyncio.to_thread(get_config)
 
 
 def is_configured() -> bool:
@@ -641,17 +647,17 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
     维持更久）；禁用 Playwright 或浏览器不可用时回落到 requests。
     """
     url = build_url(curator_id, curator_name)
-    cfg = get_config()
+    cfg = await get_config_async()
     before_hours = int(cfg.get("cookie_refresh_before_hours", 12) or 0)
 
-    header = _resolve_cookie_header(cfg)
+    header = await asyncio.to_thread(_resolve_cookie_header, cfg)
     if not header:
         # 兼容极端情况：配置未落到 get_config 时退回调用方传入值
         header = ssr.extract_cookie(cookie_str) if cookie_str else (
             cookie_file_to_header(cookie_file) if cookie_file else "")
 
     if cfg.get("cookie_refresh", True) and header and _needs_refresh(header, before_hours):
-        header = _refresh_curator_cookie(cfg, header)
+        header = await asyncio.to_thread(_refresh_curator_cookie, cfg, header)
 
     if not is_playwright_enabled():
         if not header:
@@ -659,8 +665,9 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
                 "PLAYWRIGHT_ENABLED=false 且无法获取可用 Cookie："
                 "请配置 CURATOR_COOKIE，或确保 CURATOR_COOKIE_FILE 存在且为合法 "
                 "cookie JSON / Cookie 头文本")
-        print("[pending] PLAYWRIGHT_ENABLED=false，改用 requests 抓取 pending 页面")
-        return _fetch_pending_with_requests_retry(url, header, cfg)
+        return await asyncio.to_thread(
+            _fetch_pending_with_requests_retry, url, header, cfg
+        )
 
     if cookie_file:
         try:
@@ -677,9 +684,12 @@ async def fetch_pending_html(curator_id: str, curator_name: str,
                     f"{e}；且无法获取 Cookie 用于 requests 回落："
                     "请运行 playwright install chromium，"
                     "或配置 CURATOR_COOKIE") from e
-            print(f"[pending] Playwright 抓取失败，改用 requests 回落: {e}")
-            return _fetch_pending_with_requests_retry(url, fallback, cfg)
-    return _fetch_pending_with_requests_retry(url, header, cfg)
+            return await asyncio.to_thread(
+                _fetch_pending_with_requests_retry, url, fallback, cfg
+            )
+    return await asyncio.to_thread(
+        _fetch_pending_with_requests_retry, url, header, cfg
+    )
 
 
 # ── Playwright 路径 ──────────────────────────────────────────────
@@ -743,8 +753,8 @@ async def _save_refreshed_cookies(context, cookie_file: str) -> None:
         fpath = Path(cookie_file)
         if not fpath.is_absolute():
             fpath = BASE_DIR / fpath
-        fpath.write_text(
-            json.dumps(cookies, ensure_ascii=False, indent=2), encoding="utf-8")
+        content = json.dumps(cookies, ensure_ascii=False, indent=2)
+        await asyncio.to_thread(fpath.write_text, content, encoding="utf-8")
         logger.info("已刷新并写回 cookie 文件: %s（%d 个）", fpath, len(cookies))
     except Exception as e:
         logger.warning("写回 cookie 文件失败（已忽略）: %s", e)
@@ -896,22 +906,23 @@ def detect_changes(
 # ── 执行检查 ──────────────────────────────────────────────────────
 async def run_check(*, init: bool = False) -> CheckResult:
     """执行一次完整的检查流程。"""
-    cfg = get_config()
+    cfg = await get_config_async()
     html = await fetch_pending_html(
         cfg["curator_id"], cfg["curator_name"], cfg["cookie"], cfg["cookie_file"])
     result = parse_pending_page(html)
 
-    first_run = not _is_initialized()
+    first_run = not await asyncio.to_thread(_is_initialized)
     if init or first_run:
-        save_seen_games(
+        await asyncio.to_thread(
+            save_seen_games,
             result.games,
             first_seen_at=_INIT_SENTINEL,
             overwrite_first_seen=init,
         )
-        _mark_initialized()
+        await asyncio.to_thread(_mark_initialized)
         # remain 同步沿用现有开关（CURATOR_SYNC_REMAIN）
         if result.games and cfg.get("sync_remain"):
-            sync_to_remain(result.games)
+            await asyncio.to_thread(sync_to_remain, result.games)
         result.new_games = []
         result.updated_games = []
         result.today_games = []
@@ -924,25 +935,25 @@ async def run_check(*, init: bool = False) -> CheckResult:
         )
         return result
 
-    seen = load_seen_games()
+    seen = await asyncio.to_thread(load_seen_games)
     result.new_games, result.updated_games = detect_changes(
         result.games, seen, track_copies=False)
 
     # 更新 SQLite 状态，然后读取入库总数
-    save_seen_games(result.games)
-    total_in_db = len(load_seen_games())
+    await asyncio.to_thread(save_seen_games, result.games)
+    total_in_db = len(await asyncio.to_thread(load_seen_games))
 
     # 新游戏同步到 NocoDB remain 表
     if result.new_games and cfg.get("sync_remain"):
-        sync_to_remain(result.new_games)
+        await asyncio.to_thread(sync_to_remain, result.new_games)
 
     # 收集今天所有新到游戏（使用当前拉取的副本数量）
-    today_ids = load_today_ids()
+    today_ids = await asyncio.to_thread(load_today_ids)
     result.today_games = [g for g in result.games if g.app_id in today_ids]
 
     # 可选 ntfy 推送
     if result.new_games or result.updated_games:
-        maybe_ntfy(result, cfg["curator_name"])
+        await asyncio.to_thread(maybe_ntfy, result, cfg["curator_name"])
 
     if not result.games:
         logger.info(
@@ -1181,7 +1192,7 @@ async def handle_curator(bot, event):
                 details: list[str] = []
                 missing: list[str] = []
                 for appid in appids:
-                    rec = get_game_record(appid)
+                    rec = await asyncio.to_thread(get_game_record, appid)
                     if rec is None:
                         missing.append(appid)
                     else:
@@ -1197,7 +1208,7 @@ async def handle_curator(bot, event):
                     await curator_cmd.finish("\n\n".join(lines))
                 if cleanup: await cleanup()
                 await curator_cmd.finish("\n".join(details))
-            rows = search_game_records(arg_text)
+            rows = await asyncio.to_thread(search_game_records, arg_text)
             if cleanup: await cleanup()
             await curator_cmd.finish(format_search_results(arg_text, rows))
         except FinishedException:
@@ -1207,12 +1218,12 @@ async def handle_curator(bot, event):
             if cleanup: await cleanup()
             await curator_cmd.finish(f"❌ 查询异常: {e}")
 
-    if not is_configured():
+    if not await asyncio.to_thread(is_configured):
         if cleanup: await cleanup()
         await curator_cmd.finish("⚠️ 未配置 CURATOR_COOKIE_FILE 或 CURATOR_COOKIE，请先设置 .env")
 
     if is_init:
-        if _is_initialized() and not is_force:
+        if await asyncio.to_thread(_is_initialized) and not is_force:
             if cleanup: await cleanup()
             await curator_cmd.finish(
                 "⚠️ 数据库已有记录，疑似非首次初始化。\n"
@@ -1221,7 +1232,7 @@ async def handle_curator(bot, event):
             )
         try:
             result = await run_check(init=True)
-            cfg = get_config()
+            cfg = await get_config_async()
             if cleanup: await cleanup()
             await curator_cmd.finish(
                 format_result(result, cfg["curator_name"]))
@@ -1239,7 +1250,7 @@ async def handle_curator(bot, event):
             await curator_cmd.finish(f"❌ 初始化异常: {e}")
 
     if is_test:
-        cfg = get_config()
+        cfg = await get_config_async()
         # QQ 测试消息
         test_msg = (
             f"🧪 测试推送\n"
@@ -1251,7 +1262,12 @@ async def handle_curator(bot, event):
         # ntfy 测试（如果有配置）
         ntfy_topic = cfg.get("ntfy_topic", "")
         if ntfy_topic:
-            ok = send_ntfy("🧪 测试推送", f"鉴赏家 {cfg['curator_name']} 测试消息", ntfy_topic)
+            ok = await asyncio.to_thread(
+                send_ntfy,
+                "🧪 测试推送",
+                f"鉴赏家 {cfg['curator_name']} 测试消息",
+                ntfy_topic,
+            )
             if cleanup: await cleanup()
             await curator_cmd.finish(
                 f"ntfy 推送{'✅ 成功' if ok else '❌ 失败'}",
@@ -1263,7 +1279,7 @@ async def handle_curator(bot, event):
     # 执行检查（不再发"正在检查"，✅表情即为响应）
     try:
         result = await run_check()
-        cfg = get_config()
+        cfg = await get_config_async()
         msg = format_result(result, cfg["curator_name"])
         if cleanup: await cleanup()
         await curator_cmd.finish(msg)
@@ -1301,7 +1317,7 @@ def _parse_check_time(time_str: str) -> list[tuple[int, int]]:
 
 async def scheduled_check():
     """定时任务：每日检查待处理副本并推送到指定群/用户。"""
-    cfg = get_config()
+    cfg = await get_config_async()
     notify_group = cfg["notify_group"]
     notify_user = cfg["notify_user"]
 
@@ -1309,7 +1325,7 @@ async def scheduled_check():
         logger.info("CURATOR_NOTIFY_GROUP 和 CURATOR_NOTIFY_USER 均未配置，跳过定时推送")
         return
 
-    if not is_configured():
+    if not await asyncio.to_thread(is_configured):
         logger.info("CURATOR_COOKIE 或 CURATOR_ID 未配置，跳过定时推送")
         return
 
