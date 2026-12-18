@@ -125,16 +125,33 @@ def plaintext(event: Any) -> str:
 
     getter = getattr(event, "get_plaintext", None)
     if callable(getter):
-        return getter()
+        try:
+            value = getter()
+            if value is not None:
+                return str(value)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            pass
 
     getter = getattr(event, "get_message", None)
     if callable(getter):
-        message = getter()
-        extractor = getattr(message, "extract_plain_text", None)
-        if callable(extractor):
-            return extractor()
+        try:
+            message = getter()
+            extractor = getattr(message, "extract_plain_text", None)
+            if callable(extractor):
+                return extractor()
+        except (ValueError, TypeError, AttributeError, KeyError):
+            pass
 
-    return str(getattr(event, "message", "") or "")
+    message = getattr(event, "message", None)
+    if message is None:
+        return ""
+    extractor = getattr(message, "extract_plain_text", None)
+    if callable(extractor):
+        try:
+            return extractor()
+        except (ValueError, TypeError, AttributeError, KeyError):
+            return ""
+    return str(message)
 
 
 def chat_ref(event: Any) -> ChatRef:
@@ -177,12 +194,34 @@ def is_group_event(event: Any) -> bool:
     return chat_ref(event).scene == "group"
 
 
+def _is_message_event(event: Any) -> bool:
+    """判断事件是否为消息事件；notice / request / meta 事件返回 False。"""
+    get_type = getattr(event, "get_type", None)
+    if callable(get_type):
+        try:
+            event_type = get_type()
+        except (ValueError, TypeError, AttributeError):
+            event_type = ""
+        if isinstance(event_type, str) and event_type:
+            return event_type == "message"
+
+    post_type = getattr(event, "post_type", None)
+    if isinstance(post_type, str) and post_type:
+        return post_type == "message"
+
+    # 测试或简化事件对象没有 get_type/post_type 时的兜底判断
+    return _milky_data(event) is not None or getattr(event, "user_id", None) is not None
+
+
 def receive(event: Any) -> Received | None:
     """把消息事件归一化为 ``Received``；非消息事件返回 ``None``。
 
     只做一次识别和取值，避免插件在多个帮助函数间重复解析事件。
     复用上面已有的帮助函数，保证解析逻辑只有一份。
     """
+
+    if not _is_message_event(event):
+        return None
 
     if _milky_data(event) is not None:
         adapter = "Milky"
@@ -194,14 +233,17 @@ def receive(event: Any) -> Received | None:
     else:
         return None
 
-    return Received(
-        adapter=adapter,
-        self_id=str(getattr(event, "self_id", "") or ""),
-        user_id=user_id(event),
-        group_id=group_id(event),
-        nickname=nickname(event),
-        text=plaintext(event),
-        chat=chat_ref(event),
-        message=message_ref(event),
-        raw=event,
-    )
+    try:
+        return Received(
+            adapter=adapter,
+            self_id=str(getattr(event, "self_id", "") or ""),
+            user_id=user_id(event),
+            group_id=group_id(event),
+            nickname=nickname(event),
+            text=plaintext(event),
+            chat=chat_ref(event),
+            message=message_ref(event),
+            raw=event,
+        )
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None

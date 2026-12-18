@@ -45,14 +45,17 @@ def _mark_bot_unsupported(bot: Any) -> None:
 
 
 def _is_unsupported(exc: BaseException) -> bool:
-    info = getattr(exc, "info", None)
-    if not isinstance(info, dict):
-        return False
-
-    if str(info.get("retcode")) == "1404":
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if names & {"UnsupportedApi", "UnsupportedContentType"}:
         return True
 
-    message = str(info.get("message") or info.get("msg") or "")
+    message = str(exc)
+    info = getattr(exc, "info", None)
+    if isinstance(info, dict):
+        if str(info.get("retcode")) == "1404":
+            return True
+        message = str(info.get("message") or info.get("msg") or "") or message
+
     lowered = message.lower()
     return "unsupported" in lowered or "not support" in lowered or "不支持" in message
 

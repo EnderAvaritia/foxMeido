@@ -19,7 +19,7 @@ table 为逻辑表名：account / records / remain / wishlist。
 
 from plugins import config
 from plugins.config import BACKEND, SQLITE_PATH
-from .base import DatabaseBackend
+from .base import DatabaseBackend, is_empty_result, is_error_result
 
 _backend: DatabaseBackend | None = None
 
@@ -45,4 +45,6 @@ __all__ = [
     "DatabaseBackend",
     "config",
     "get_backend",
+    "is_empty_result",
+    "is_error_result",
 ]
