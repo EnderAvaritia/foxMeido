@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+from datetime import datetime
 from typing import Any
 
 from .base import DatabaseBackend
@@ -103,24 +105,58 @@ TABLE_DDL: dict[str, str] = {
 
 # where 支持的操作符
 _OPS: tuple[str, ...] = ("eq", "gt", "ne")
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_PATHS: set[str] = set()
+
+
+def _now_text() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _get_conn() -> sqlite3.Connection:
-    """获取 SQLite 连接（每次调用新建，WAL 模式）。"""
-    parent = os.path.dirname(SQLITE_PATH)
-    os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(SQLITE_PATH)
+    """获取 SQLite 连接（每次调用新建，WAL 模式，schema 每路径只初始化一次）。"""
+    path = os.path.abspath(SQLITE_PATH)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    _ensure_tables(conn)
+    try:
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        _ensure_schema_once(path, conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
+
+
+def _ensure_schema_once(path: str, conn: sqlite3.Connection) -> None:
+    with _SCHEMA_LOCK:
+        if path in _INITIALIZED_PATHS:
+            return
+        _ensure_tables(conn)
+        _ensure_columns(conn)
+        _INITIALIZED_PATHS.add(path)
 
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
     """确保 4 张表存在（CREATE TABLE IF NOT EXISTS）。"""
     for ddl in TABLE_DDL.values():
         conn.execute(ddl)
+    conn.commit()
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """为旧数据库补齐后续新增的列（简单迁移，不破坏已有数据）。"""
+    for table, columns in TABLE_SCHEMAS.items():
+        rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+        existing = {str(row["name"]) for row in rows}
+        for column in columns:
+            if column in existing or column == "id":
+                continue
+            conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" TEXT')
     conn.commit()
 
 
@@ -169,8 +205,15 @@ def _build_where_clause(
 def _build_sort_clause(table: str, sort: str) -> str:
     if not sort:
         return ""
-    _validate_column(table, sort)
-    return f' ORDER BY "{sort}"'
+    field = sort
+    direction = ""
+    if field.startswith("-"):
+        field = field[1:]
+        direction = " DESC"
+    elif field.startswith("+"):
+        field = field[1:]
+    _validate_column(table, field)
+    return f' ORDER BY "{field}"{direction}'
 
 
 def _filter_payload(table: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -207,6 +250,7 @@ class SqliteBackend(DatabaseBackend):
                 if where_sql:
                     sql += f" WHERE {where_sql}"
                 sql += sort_sql
+                sql += " LIMIT 1"
                 row = conn.execute(sql, params).fetchone()
                 result = _row_to_dict(row)
                 return result if result is not None else ""
@@ -221,6 +265,9 @@ class SqliteBackend(DatabaseBackend):
         table: str,
         where: list[tuple[str, str, Any]] | None = None,
         sort: str = "",
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """通用查询记录列表，返回 {"list": [...], "pageInfo": {"totalRows": n}}。"""
         try:
@@ -229,13 +276,25 @@ class SqliteBackend(DatabaseBackend):
             sort_sql = _build_sort_clause(table, sort)
             conn = _get_conn()
             try:
+                count_sql = f'SELECT COUNT(*) AS cnt FROM "{table}"'
+                if where_sql:
+                    count_sql += f" WHERE {where_sql}"
+                total_rows = int(conn.execute(count_sql, params).fetchone()["cnt"])
+
                 sql = f'SELECT * FROM "{table}"'
                 if where_sql:
                     sql += f" WHERE {where_sql}"
                 sql += sort_sql
-                rows = conn.execute(sql, params).fetchall()
+                query_params = list(params)
+                if limit is not None:
+                    sql += " LIMIT ? OFFSET ?"
+                    query_params.extend([max(0, int(limit)), max(0, int(offset))])
+                elif offset:
+                    sql += " LIMIT -1 OFFSET ?"
+                    query_params.append(max(0, int(offset)))
+                rows = conn.execute(sql, query_params).fetchall()
                 records = [dict(r) for r in rows]
-                return {"list": records, "pageInfo": {"totalRows": len(records)}}
+                return {"list": records, "pageInfo": {"totalRows": total_rows}}
             finally:
                 conn.close()
         except Exception as e:
@@ -249,6 +308,11 @@ class SqliteBackend(DatabaseBackend):
             data = _filter_payload(table, payload)
             if not data:
                 raise ValueError("payload 中没有有效字段")
+            now = _now_text()
+            if "created_at" in TABLE_SCHEMAS[table] and "created_at" not in data:
+                data["created_at"] = now
+            if "updated_at" in TABLE_SCHEMAS[table] and "updated_at" not in data:
+                data["updated_at"] = now
             conn = _get_conn()
             try:
                 fields = list(data.keys())
@@ -278,6 +342,8 @@ class SqliteBackend(DatabaseBackend):
             data = _filter_payload(table, payload)
             if not data:
                 raise ValueError("payload 中没有有效字段")
+            if "updated_at" in TABLE_SCHEMAS[table] and "updated_at" not in data:
+                data["updated_at"] = _now_text()
             conn = _get_conn()
             try:
                 sets = ", ".join(f'"{k}" = ?' for k in data)

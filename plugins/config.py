@@ -154,12 +154,23 @@ def table_url(table_id: str) -> str:
     return f"{NOCO_URL}/{table_id}/records"
 
 
-def url_with_filter(table_id: str, where: str, sort: str = "") -> str:
+def url_with_filter(
+    table_id: str,
+    where: str,
+    sort: str = "",
+    *,
+    limit: int | None = None,
+    offset: int | None = None,
+) -> str:
     """拼接带过滤条件的查询 URL（对 where/sort 做 URL 编码）。"""
     base = table_url(table_id)
     query: dict[str, str] = {"where": where}
     if sort:
         query["sort"] = sort
+    if limit is not None:
+        query["limit"] = str(limit)
+    if offset is not None:
+        query["offset"] = str(offset)
     return f"{base}?{urlencode(query)}"
 
 
