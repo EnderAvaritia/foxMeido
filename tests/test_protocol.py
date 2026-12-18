@@ -23,6 +23,7 @@ from plugins.protocol import (
     plaintext,
     plaintext_of,
     receive,
+    is_send_exception,
     send,
     send_group,
     send_private,
@@ -80,6 +81,27 @@ class _FakeBot:
     async def send_group_message_reaction(self, **data):
         self.calls.append(("send_group_message_reaction", data))
         return None
+
+
+def test_receive_rejects_non_message_events():
+    from nonebot.adapters.milky.exception import UnsupportedApi
+    from plugins.protocol.errors import wrap_send_error
+
+    notice = SimpleNamespace(
+        get_type=lambda: "notice",
+        get_user_id=lambda: (_ for _ in ()).throw(ValueError("no user")),
+    )
+    assert receive(notice) is None
+
+    broken = SimpleNamespace(
+        get_type=lambda: "message",
+        get_user_id=lambda: (_ for _ in ()).throw(ValueError("no user")),
+    )
+    assert receive(broken) is None
+
+    assert is_send_exception(UnsupportedApi()) is True
+    wrapped = wrap_send_error(UnsupportedApi())
+    assert wrapped.retryable is False
 
 
 def test_identity_onebot_group():

@@ -31,16 +31,39 @@ class SendError(Exception):
         super().__init__(f"{type(cause).__name__}: {cause}")
 
 
-def is_send_exception(exc: BaseException) -> bool:
-    """是否为已知的协议端发送异常。"""
+_NON_RETRYABLE_NAMES = {
+    "UnsupportedApi",
+    "UnsupportedContentType",
+    "InvalidAccessToken",
+}
+_NON_RETRYABLE_RETCODES = {"400", "401", "403", "404", "1400", "1401", "1403", "1404"}
 
-    return type(exc).__name__ in _KNOWN_SEND_EXCEPTIONS
+
+def _mro_names(exc: BaseException) -> set[str]:
+    return {cls.__name__ for cls in type(exc).__mro__}
+
+
+def is_send_exception(exc: BaseException) -> bool:
+    """是否为已知的协议端发送异常（含 Milky 异常子类）。"""
+    return bool(_mro_names(exc) & _KNOWN_SEND_EXCEPTIONS)
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    names = _mro_names(exc)
+    if names & _NON_RETRYABLE_NAMES:
+        return False
+    if "ActionFailed" in names:
+        info = getattr(exc, "info", None)
+        if isinstance(info, dict):
+            retcode = info.get("retcode")
+            if retcode is None:
+                retcode = info.get("code")
+            if str(retcode) in _NON_RETRYABLE_RETCODES:
+                return False
+        return True
+    return bool(names & _RETRYABLE_SEND_EXCEPTIONS)
 
 
 def wrap_send_error(exc: BaseException) -> SendError:
     """把协议端异常包装为插件可见的 SendError。"""
-
-    return SendError(
-        retryable=type(exc).__name__ in _RETRYABLE_SEND_EXCEPTIONS,
-        cause=exc,
-    )
+    return SendError(retryable=_is_retryable(exc), cause=exc)
