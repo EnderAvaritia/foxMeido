@@ -315,6 +315,20 @@ def get_header_image_bytes(appid: int | str) -> bytes | None:
         return None
 
 
+# 从网页/表格/QQ 复制列表时常在每行末尾附带不可见字符（\x01、\x02 等 C0 控制符，
+# 以及零宽空格、BOM、双向格式符）。它们不属于 str.split() 识别的空白，
+# 会把 "123\x02456" 粘成一个 token，导致 appid 解析失败。解析前统一替换为空格。
+_INVISIBLE_CHARS_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f"
+    "\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+)
+
+
+def normalize_appid_text(text: str) -> str:
+    """把不可见控制符/零宽字符替换为空格，供 appid 解析前使用。"""
+    return _INVISIBLE_CHARS_RE.sub(" ", text)
+
+
 def extract_steam_id(text: str) -> str | None:
     """
     从文本中提取 Steam AppID。
@@ -326,7 +340,7 @@ def extract_steam_id(text: str) -> str | None:
     Returns:
         匹配到的第一个 AppID 字符串，未找到返回 None。
     """
-    match = re.findall(r"(?<=app/)(\d+)|(\d{5,11})", text)
+    match = re.findall(r"(?<=app/)(\d+)|(\d{5,11})", normalize_appid_text(text))
     if match:
         return tuple(item for item in match[0] if item)[0]
     return None
@@ -345,12 +359,13 @@ def extract_appids(text: str) -> list[str]:
 
     其他 token（普通关键字）会被忽略，因此不会把含数字的搜索词误判为 appid。
     URL 中的查询参数（如 ``?snr=...``）不影响解析。
+    不可见字符（如复制列表带出的 ``\\x02``）会先归一化为空格再拆分。
 
     Returns:
         list[str]: 去重且保持原顺序的 AppID 列表；无匹配返回空列表。
     """
     appids: list[str] = []
-    for token in text.split():
+    for token in normalize_appid_text(text).split():
         if not (token.startswith(_STEAM_APP_URL_PREFIX) or token.isdigit()):
             continue
         appid = extract_steam_id(token)
