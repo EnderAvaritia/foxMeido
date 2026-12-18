@@ -1,8 +1,8 @@
 """
 llm.py - OpenAI-compatible 对话调用
 
-负责组装消息、调用 /chat/completions、处理生图工具调用、截断回复，
-并在成功后写入会话历史。
+负责组装消息、调用 /chat/completions、通过工具注册表执行工具调用、
+截断回复，并在成功后写入会话历史。
 """
 
 from __future__ import annotations
@@ -13,13 +13,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from nonebot.log import logger
+
+from plugins.env_utils import get_httpx_proxy
 
 from .config import ChatConfig
 from .gate import clean_question
 from .store import append_history, load_history
+from .tools import ToolContext, ToolRegistry, ToolResult
 
-# 单轮对话最多允许的工具调用轮次（之后强制请求最终文本）
-_MAX_TOOL_ROUNDS = 2
+# 单轮工具调用硬上限（配置缺失时的兜底）
+_DEFAULT_MAX_TOOL_ROUNDS = 2
+_DEFAULT_MAX_TOOL_CALLS = 4
 
 
 @dataclass
@@ -36,7 +41,7 @@ def build_messages(
     user_content: str,
 ) -> list[dict[str, str]]:
     """组装发送给模型的消息列表。"""
-    messages: list[dict[str, str]] = []
+    messages: list[dict[str, Any]] = []
     if config.system_prompt:
         messages.append({"role": "system", "content": config.system_prompt})
     messages.extend(history)
@@ -73,7 +78,7 @@ def _load_paint_config() -> Any | None:
 
 
 def _paint_tool_spec() -> dict[str, Any]:
-    """AI 对话可用的生图工具定义。"""
+    """AI 对话可用的生图工具定义（兼容旧调用）。"""
     return {
         "type": "function",
         "function": {
@@ -100,46 +105,77 @@ def _paint_tool_spec() -> dict[str, Any]:
     }
 
 
-async def _execute_tool(
-    name: str,
-    arguments: str,
-    user_key: str,
-) -> tuple[str, bytes | None]:
-    """执行一次工具调用，返回 (给模型的结果文本, 生成的图片二进制或 None)。"""
-    if name != "generate_image":
-        return f"未知工具：{name}", None
-
-    try:
-        args = json.loads(arguments or "{}")
-    except json.JSONDecodeError:
-        return "工具参数不是合法 JSON", None
-    if not isinstance(args, dict):
-        return "工具参数必须是 JSON 对象", None
-
+async def _paint_handler(args: dict[str, Any], context: ToolContext) -> ToolResult:
+    """执行生图工具调用。"""
     prompt = args.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
-        return "缺少 prompt 参数", None
+        return ToolResult("缺少 prompt 参数")
     size = args.get("size")
     if size is not None and not isinstance(size, str):
         size = None
 
     paint_config = _load_paint_config()
     if paint_config is None:
-        return "生图功能未启用或配置不完整", None
+        return ToolResult("生图功能未启用或配置不完整")
 
     try:
         from plugins.paint.service import PaintError, generate_for_user
 
-        data = await generate_for_user(paint_config, user_key, prompt, size)
+        data = await generate_for_user(paint_config, context.user_key, prompt, size)
     except PaintError as exc:
-        return f"生图失败：{exc}", None
+        return ToolResult(f"生图失败：{exc}")
     except Exception as exc:  # noqa: BLE001 - 不向模型暴露内部异常细节
-        return f"生图失败：{type(exc).__name__}", None
+        return ToolResult(f"生图失败：{type(exc).__name__}")
 
-    return (
+    return ToolResult(
         "图片已生成并会随本次回复发送。请用简短中文回复用户，不要编造图片链接。",
-        data,
+        [data],
     )
+
+
+def build_tool_registry(
+    user_key: str,
+    *,
+    session: str = "",
+    config: ChatConfig | None = None,
+) -> ToolRegistry:
+    """构建本次对话可用的工具注册表。"""
+    timeout = config.tool_timeout_seconds if config is not None else 30.0
+    registry = ToolRegistry(default_timeout=timeout)
+
+    if _load_paint_config() is not None:
+        spec = _paint_tool_spec()["function"]
+        registry.register(
+            spec["name"],
+            spec["description"],
+            spec["parameters"],
+            _paint_handler,
+        )
+
+    steam_enabled = True if config is None else config.steam_tools_enabled
+    if steam_enabled:
+        try:
+            from plugins.steam_tools import register_steam_tools
+        except ImportError:
+            register_steam_tools = None  # type: ignore[assignment]
+        if register_steam_tools is not None:
+            try:
+                register_steam_tools(registry)
+            except Exception as exc:  # noqa: BLE001 - Steam 工具注册失败不影响对话
+                logger.warning("注册 Steam 工具失败: {}: {}", type(exc).__name__, exc)
+
+    return registry
+
+
+async def _execute_tool(
+    name: str,
+    arguments: str,
+    user_key: str,
+) -> tuple[str, bytes | None]:
+    """执行一次工具调用，返回 (给模型的结果文本, 生成的图片二进制或 None)。"""
+    registry = build_tool_registry(user_key)
+    result = await registry.execute(name, arguments, ToolContext(user_key=user_key))
+    return result.text, (result.images[0] if result.images else None)
 
 
 async def call_llm(
@@ -163,7 +199,11 @@ async def call_llm(
     if tools:
         payload["tools"] = tools
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(config.timeout)) as client:
+    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(config.timeout)}
+    proxy = get_httpx_proxy()
+    if proxy:
+        client_kwargs["proxy"] = proxy
+    async with httpx.AsyncClient(**client_kwargs) as client:
         response = await client.post(url, headers=headers, json=payload)
         if response.status_code >= 400:
             detail = response.text[:300]
@@ -187,7 +227,7 @@ async def generate_reply(
     *,
     user_key: str | None = None,
 ) -> ChatResult:
-    """生成一次回复（支持生图工具调用），并在成功后写入会话历史。"""
+    """生成一次回复（支持工具调用），并在成功后写入会话历史。"""
     if not config.ready:
         raise RuntimeError("AI 对话配置不完整：请设置 CHAT_API_KEY / CHAT_MODEL / CHAT_API_BASE")
 
@@ -195,26 +235,41 @@ async def generate_reply(
     if not question:
         raise ValueError("问题不能为空")
 
-    history = await asyncio.to_thread(
-        load_history, config.db_path, session, config.max_history
-    )
+    try:
+        history = await asyncio.to_thread(
+            load_history, config.db_path, session, config.max_history
+        )
+    except Exception as exc:  # noqa: BLE001 - 历史读取失败不应阻断本次回答
+        logger.warning("读取对话历史失败，按空历史继续: {}: {}", type(exc).__name__, exc)
+        history = []
+
     user_content = f"{speaker}: {question}" if speaker else question
     messages: list[dict[str, Any]] = build_messages(config, history, user_content)
 
-    paint_config = _load_paint_config()
-    tools: list[dict[str, Any]] | None = (
-        [_paint_tool_spec()] if paint_config is not None else None
-    )
     effective_user_key = user_key or speaker or session
+    registry = build_tool_registry(
+        effective_user_key, session=session, config=config
+    )
+    tools = registry.specs() if registry.has_tools() else None
+
+    max_rounds = config.max_tool_rounds
+    max_calls = config.max_tool_calls
+    total_budget = max_rounds * max_calls
+    total_calls = 0
     images: list[bytes] = []
     reply_text = ""
 
-    for round_index in range(_MAX_TOOL_ROUNDS + 1):
-        round_tools = tools if round_index < _MAX_TOOL_ROUNDS else None
+    for round_index in range(max_rounds + 1):
+        round_tools = tools if round_index < max_rounds else None
         message = await call_llm(config, messages, tools=round_tools)
         content = extract_content(message)
         tool_calls = message.get("tool_calls")
         if not isinstance(tool_calls, list) or not tool_calls:
+            reply_text = content
+            break
+
+        # 最后一轮不再执行工具调用，避免无限循环占用预算
+        if round_index >= max_rounds:
             reply_text = content
             break
 
@@ -225,7 +280,7 @@ async def generate_reply(
                 "tool_calls": tool_calls,
             }
         )
-        for call in tool_calls:
+        for call_index, call in enumerate(tool_calls):
             if not isinstance(call, dict):
                 continue
             call_id = str(call.get("id") or "")
@@ -234,9 +289,26 @@ async def generate_reply(
             arguments = function.get("arguments") or "{}"
             if not isinstance(arguments, str):
                 arguments = json.dumps(arguments, ensure_ascii=False)
-            result_text, image_data = await _execute_tool(
-                name, arguments, effective_user_key
-            )
+
+            if call_index >= max_calls or total_calls >= total_budget:
+                result_text = "超过单轮工具调用上限，已跳过"
+                image_data = None
+            else:
+                total_calls += 1
+                try:
+                    result_text, image_data = await _execute_tool(
+                        name, arguments, effective_user_key
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单次工具异常不影响整轮回复
+                    logger.warning(
+                        "工具调用异常 name={} error={}: {}",
+                        name,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    result_text = f"工具执行失败（{type(exc).__name__}）"
+                    image_data = None
+
             if image_data:
                 images.append(image_data)
             messages.append(
@@ -252,10 +324,14 @@ async def generate_reply(
     reply_text = truncate_reply(reply_text, config.max_output)
 
     stored_assistant = reply_text or ("（已生成图片）" if images else "（无回复）")
-    await asyncio.to_thread(
-        append_history,
-        config.db_path,
-        session,
-        [("user", user_content), ("assistant", stored_assistant)],
-    )
+    try:
+        await asyncio.to_thread(
+            append_history,
+            config.db_path,
+            session,
+            [("user", user_content), ("assistant", stored_assistant)],
+        )
+    except Exception as exc:  # noqa: BLE001 - 历史写入失败不能丢弃已生成的回复
+        logger.warning("保存对话历史失败（不影响本次回复）: {}: {}", type(exc).__name__, exc)
+
     return ChatResult(text=reply_text, images=images)

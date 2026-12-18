@@ -9,34 +9,47 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from contextlib import closing
 
 # 单个会话最多保留的历史行数（避免 SQLite 无限增长）
 _MAX_STORED_ROWS_PER_SESSION = 200
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_PATHS: set[str] = set()
 
 
 def _connection(db_path: str) -> sqlite3.Connection:
-    """打开（并初始化）对话历史数据库。"""
-    parent = os.path.dirname(db_path)
+    """打开对话历史数据库；每个路径只初始化一次 schema/WAL。"""
+    path = os.path.abspath(db_path)
+    parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=5)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS chat_messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session TEXT NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            created_at REAL NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_chat_messages_session "
-        "ON chat_messages(session, id)"
-    )
+    conn = sqlite3.connect(path, timeout=5)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        with _SCHEMA_LOCK:
+            if path not in _INITIALIZED_PATHS:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_chat_messages_session "
+                    "ON chat_messages(session, id)"
+                )
+                conn.commit()
+                _INITIALIZED_PATHS.add(path)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
