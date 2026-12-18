@@ -25,14 +25,32 @@ def _event(
     group_id: int | None = 20002,
     to_me: bool = True,
     user_id: int = 10001,
+    self_id: str = "10000",
+    at_bot: bool = True,
+    nickname_prefix: str | None = None,
 ):
+    if nickname_prefix is not None:
+        original = [
+            SimpleNamespace(
+                type="text", data={"text": f"{nickname_prefix} {text}"}
+            )
+        ]
+    elif at_bot:
+        original = [
+            SimpleNamespace(type="at", data={"qq": self_id}),
+            SimpleNamespace(type="text", data={"text": f" {text}"}),
+        ]
+    else:
+        original = [SimpleNamespace(type="text", data={"text": text})]
     return SimpleNamespace(
         user_id=user_id,
         group_id=group_id,
         message_id=333,
+        self_id=self_id,
         sender=SimpleNamespace(nickname="alice", card=""),
         get_plaintext=lambda: text,
         is_tome=lambda: to_me,
+        original_message=original,
     )
 
 
@@ -41,10 +59,15 @@ def _enabled_config(tmp_path, **overrides):
         "CHAT_ENABLED": "true",
         "CHAT_API_KEY": "sk-test",
         "CHAT_DB_PATH": str(tmp_path / "chat.db"),
+        "CHAT_WAKE_AT_ENABLED": "true",
     }
     values.update(overrides)
     return chat_config.ChatConfig(
         enabled=values.get("CHAT_ENABLED", "false").lower() in ("true", "1", "yes"),
+        wake_at_enabled=values.get("CHAT_WAKE_AT_ENABLED", "false").lower()
+        in ("true", "1", "yes"),
+        wake_name_enabled=values.get("CHAT_WAKE_NAME_ENABLED", "false").lower()
+        in ("true", "1", "yes"),
         api_base=values.get("CHAT_API_BASE", chat_config.DEFAULT_API_BASE),
         api_key=values.get("CHAT_API_KEY", ""),
         model=values.get("CHAT_MODEL", chat_config.DEFAULT_MODEL),
@@ -62,6 +85,8 @@ def test_config_defaults_disabled(monkeypatch, tmp_path):
     _patch_env(monkeypatch, {"CHAT_DB_PATH": str(tmp_path / "chat.db")})
     config = chat_config.get_chat_config()
     assert config.enabled is False
+    assert config.wake_at_enabled is False
+    assert config.wake_name_enabled is False
     assert config.ready is False
     assert config.api_base == chat_config.DEFAULT_API_BASE
     assert config.model == chat_config.DEFAULT_MODEL
@@ -75,6 +100,8 @@ def test_config_parses_values(monkeypatch, tmp_path):
         monkeypatch,
         {
             "CHAT_ENABLED": "true",
+            "CHAT_WAKE_AT_ENABLED": "true",
+            "CHAT_WAKE_NAME_ENABLED": "true",
             "CHAT_API_BASE": "https://example.com/v1",
             "CHAT_API_KEY": "sk-test",
             "CHAT_MODEL": "test-model",
@@ -89,6 +116,8 @@ def test_config_parses_values(monkeypatch, tmp_path):
     )
     config = chat_config.get_chat_config()
     assert config.enabled is True
+    assert config.wake_at_enabled is True
+    assert config.wake_name_enabled is True
     assert config.ready is True
     assert config.api_base == "https://example.com/v1"
     assert config.model == "test-model"
@@ -138,6 +167,57 @@ def test_eligible_respects_allow_groups(tmp_path):
     config = _enabled_config(tmp_path, CHAT_ALLOW_GROUPS="123")
     assert gate.eligible_for_chat(_event(group_id=123), config) is True
     assert gate.eligible_for_chat(_event(group_id=456), config) is False
+
+
+def test_wake_switches_default_disabled(tmp_path):
+    no_wake = _enabled_config(tmp_path, CHAT_WAKE_AT_ENABLED="false")
+    assert gate.eligible_for_chat(_event(at_bot=True), no_wake) is False
+
+
+def test_at_wake_requires_switch(tmp_path):
+    event = _event(at_bot=True)
+    name_only = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_NAME_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, name_only) is False
+
+    at_enabled = _enabled_config(tmp_path)
+    assert gate.eligible_for_chat(event, at_enabled) is True
+
+
+def test_name_wake_requires_switch_and_nickname(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate, "_configured_nicknames", lambda: {"小狐"})
+    event = _event(text="这个游戏多少钱", nickname_prefix="小狐")
+
+    at_only = _enabled_config(tmp_path)
+    assert gate.eligible_for_chat(event, at_only) is False
+
+    name_only = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_NAME_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, name_only) is True
+
+    other_name = _event(text="这个游戏多少钱", nickname_prefix="别人")
+    assert gate.eligible_for_chat(other_name, name_only) is False
+
+
+def test_milky_mention_wakes_when_at_enabled(tmp_path):
+    event = _event(text="你好", at_bot=False)
+    event.original_message = [
+        SimpleNamespace(type="mention", data={"user_id": "10000"}),
+        SimpleNamespace(type="text", data={"text": "你好"}),
+    ]
+    assert gate.eligible_for_chat(event, _enabled_config(tmp_path)) is True
+
+
+def test_reply_only_does_not_wake(tmp_path):
+    event = _event(to_me=True, at_bot=False)
+    config = _enabled_config(tmp_path, CHAT_WAKE_NAME_ENABLED="true")
+    assert gate.eligible_for_chat(event, config) is False
 
 
 def test_history_roundtrip_and_isolation(tmp_path):

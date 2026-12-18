@@ -1,11 +1,13 @@
 """
 chat - 群聊 @ 兜底 AI 对话
 
-当群友 @机器人 的消息没有被任何插件响应时，进入 AI 对话流程。
-matcher 优先级设为 99（所有命令插件为 1~20 且 block=True），
+当群友通过 @机器人 或机器人昵称唤醒、且消息没有被任何插件响应时，
+进入 AI 对话流程。matcher 优先级设为 99（所有命令插件为 1~20 且 block=True），
 因此只有前面的插件都没有拦截时才轮到本插件。
 
-默认关闭（CHAT_ENABLED=false），配置见 plugins/chat/config.py / .env.example。
+默认关闭（CHAT_ENABLED=false）；@ 唤醒与昵称唤醒也各有独立开关，
+默认都关闭，需显式开启 CHAT_WAKE_AT_ENABLED / CHAT_WAKE_NAME_ENABLED。
+配置见 plugins/chat/config.py / .env.example。
 
 模块结构：
     config.py  配置读取

@@ -1,11 +1,14 @@
 """
 gate.py - AI 对话触发条件判断
 
-仅在群聊 @机器人 且存在文本时放行；是否启用、群号白名单等由 ChatConfig 决定。
+仅群聊生效；必须显式启用以下至少一种唤醒方式（默认都关闭）：
+    CHAT_WAKE_AT_ENABLED    消息 @机器人
+    CHAT_WAKE_NAME_ENABLED  消息以 NICKNAME 中的昵称开头
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from plugins.protocol import receive
@@ -18,9 +21,107 @@ def clean_question(raw: str) -> str:
     return (raw or "").strip()
 
 
+def _segments(event: Any) -> list[Any]:
+    """获取适配器处理前的原始消息段。"""
+    original = getattr(event, "original_message", None)
+    if original is None:
+        original = getattr(event, "message", None)
+    if original is None:
+        return []
+    try:
+        return list(original)
+    except TypeError:
+        return []
+
+
+def _seg_type(segment: Any) -> str:
+    return str(getattr(segment, "type", "") or "")
+
+
+def _seg_data(segment: Any) -> dict[str, Any]:
+    data = getattr(segment, "data", None)
+    return data if isinstance(data, dict) else {}
+
+
+def _is_at_bot_segment(segment: Any, self_id: str) -> bool:
+    if not self_id:
+        return False
+    seg_type = _seg_type(segment)
+    data = _seg_data(segment)
+    if seg_type == "at":
+        return str(data.get("qq", "")) == self_id
+    if seg_type == "mention":
+        return str(data.get("user_id", "")) == self_id
+    return False
+
+
+def _has_at_bot(event: Any) -> bool:
+    """判断原始消息开头或结尾是否 @机器人（与适配器 to_me 规则一致）。"""
+    self_id = str(getattr(event, "self_id", "") or "")
+    segments = _segments(event)
+    if not self_id or not segments:
+        return False
+
+    start = 1 if _seg_type(segments[0]) == "reply" else 0
+    candidates: list[Any] = []
+    if start < len(segments):
+        candidates.append(segments[start])
+
+    end = len(segments) - 1
+    while (
+        end >= start
+        and _seg_type(segments[end]) == "text"
+        and not str(_seg_data(segments[end]).get("text", "")).strip()
+    ):
+        end -= 1
+    if end >= start:
+        candidates.append(segments[end])
+
+    return any(_is_at_bot_segment(segment, self_id) for segment in candidates)
+
+
+def _configured_nicknames() -> set[str]:
+    """读取 NoneBot 配置中的 NICKNAME。"""
+    try:
+        from nonebot import get_driver
+
+        nicknames = get_driver().config.nickname
+        return {str(name) for name in nicknames if str(name)}
+    except Exception:  # noqa: BLE001 - 未初始化 NoneBot 时视为未配置
+        return set()
+
+
+def _starts_with_nickname(event: Any, nicknames: set[str]) -> bool:
+    """判断原始消息是否以配置的机器人昵称开头。"""
+    if not nicknames:
+        return False
+    segments = _segments(event)
+    if not segments:
+        return False
+
+    index = 1 if _seg_type(segments[0]) == "reply" else 0
+    self_id = str(getattr(event, "self_id", "") or "")
+    skipped = 0
+    while (
+        index < len(segments)
+        and skipped < 2
+        and _is_at_bot_segment(segments[index], self_id)
+    ):
+        index += 1
+        skipped += 1
+    if index >= len(segments) or _seg_type(segments[index]) != "text":
+        return False
+
+    text = str(_seg_data(segments[index]).get("text", "") or "").lstrip()
+    pattern = "|".join(re.escape(name) for name in nicknames)
+    return re.match(rf"^({pattern})([\s,，]*|$)", text, re.IGNORECASE) is not None
+
+
 def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
-    """判断事件是否应进入 AI 对话：群聊 + @机器人 + 有文本 + 已启用且在允许名单内。"""
+    """判断事件是否应进入 AI 对话：群聊 + 已启用的唤醒方式 + 有文本。"""
     if not config.enabled:
+        return False
+    if not (config.wake_at_enabled or config.wake_name_enabled):
         return False
 
     received = receive(event)
@@ -29,6 +130,13 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
 
     is_tome = getattr(event, "is_tome", None)
     if not callable(is_tome) or not is_tome():
+        return False
+
+    at_wake = config.wake_at_enabled and _has_at_bot(event)
+    name_wake = config.wake_name_enabled and _starts_with_nickname(
+        event, _configured_nicknames()
+    )
+    if not (at_wake or name_wake):
         return False
 
     if config.allow_groups and received.group_id not in config.allow_groups:
