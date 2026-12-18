@@ -25,9 +25,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -36,6 +36,7 @@ from typing import Any
 from nonebot import require, get_driver
 from nonebot.exception import FinishedException
 from nonebot.log import logger
+from nonebot.permission import SUPERUSER
 from nonebot.plugin import on_command
 
 from plugins.env_utils import _read_dotenv as _readDotenv
@@ -64,6 +65,8 @@ SEND_TIMEOUT: float = 10.0
 
 # 在 getConfig() 后由模块初始化时更新
 _GIT_EXECUTABLE: str = "git"
+# 防止手动命令和定时任务并发执行 git 写操作
+_GIT_LOCK = threading.Lock()
 
 
 # ── 配置读取（统一走 env_utils） ────────────────────────────────
@@ -71,16 +74,22 @@ _GIT_EXECUTABLE: str = "git"
 
 def getConfig() -> dict[str, Any]:
     """读取插件所需的所有配置项。"""
-    enabled = _readDotenv("GIT_AUTO_PULL_ENABLED") in ("true", "1", "yes")
+    enabled = _readDotenv("GIT_AUTO_PULL_ENABLED").strip().lower() in (
+        "true", "1", "yes", "on",
+    )
     interval_str = _readDotenv("GIT_AUTO_PULL_INTERVAL") or "30"
     check_time = _readDotenv("GIT_AUTO_PULL_TIME") or "06:00"
-    schedule_type = (_readDotenv("GIT_AUTO_PULL_SCHEDULE_TYPE") or "both").lower()
-    notify_group = _readDotenv("GIT_AUTO_PULL_NOTIFY_GROUP")
+    schedule_type = (
+        _readDotenv("GIT_AUTO_PULL_SCHEDULE_TYPE") or "both"
+    ).strip().lower()
+    notify_group = _readDotenv("GIT_AUTO_PULL_NOTIFY_GROUP").strip()
     remote = _readDotenv("GIT_AUTO_PULL_REMOTE") or "origin"
     git_path = _readDotenv("GIT_AUTO_PULL_GIT_PATH") or "git"
     restart_cmd = _readDotenv("GIT_AUTO_PULL_RESTART_CMD") or ""
-    force_exit = _readDotenv("GIT_AUTO_PULL_FORCE_EXIT") in ("true", "1", "yes")
-    branch = _readDotenv("GIT_AUTO_PULL_BRANCH") or ""
+    force_exit = _readDotenv("GIT_AUTO_PULL_FORCE_EXIT").strip().lower() in (
+        "true", "1", "yes", "on",
+    )
+    branch = _readDotenv("GIT_AUTO_PULL_BRANCH").strip()
 
     try:
         interval = int(interval_str)
@@ -127,12 +136,13 @@ def _decodeBytes(data: bytes) -> str:
 def _git(*args: str, timeout: int = 60) -> tuple[str, str, int]:
     """执行 git 命令，返回 (stdout, stderr, returncode)。"""
     try:
-        result = subprocess.run(
-            [_GIT_EXECUTABLE] + list(args),
-            capture_output=True,
-            cwd=str(BASE_DIR),
-            timeout=timeout,
-        )
+        with _GIT_LOCK:
+            result = subprocess.run(
+                [_GIT_EXECUTABLE] + list(args),
+                capture_output=True,
+                cwd=str(BASE_DIR),
+                timeout=timeout,
+            )
         return (
             _decodeBytes(result.stdout).strip(),
             _decodeBytes(result.stderr).strip(),
@@ -263,18 +273,22 @@ def _restartViaExecv() -> None:
     os.execv(sys.executable, args)
 
 
-def _restartViaCommand(cmd: str) -> None:
-    """方式 B：执行自定义命令后退出当前进程。"""
+def _restartViaCommand(cmd: str) -> bool:
+    """方式 B：执行自定义命令后退出当前进程。返回是否成功拉起命令。"""
     import shlex
 
     logger.info("通过自定义命令重启: {}", cmd)
     try:
         parts = shlex.split(cmd)
+        if not parts:
+            raise ValueError("重启命令为空")
         subprocess.Popen(parts, shell=False)
     except Exception as e:
         logger.error("自定义重启命令失败: {}", e)
-    # 无论如何都退出，让进程管理器或新进程接管
+        return False
+    # 只有重启命令成功拉起后才退出，避免 bot 直接下线
     os._exit(0)
+    return True
 
 
 def restartBot() -> None:
@@ -299,7 +313,9 @@ def restartBot() -> None:
 
     cmd = cfg.get("restart_cmd", "").strip()
     if cmd:
-        _restartViaCommand(cmd)
+        if _restartViaCommand(cmd):
+            return
+        logger.error("重启命令启动失败，保持当前进程运行")
         return
 
     if os.name == "nt":
@@ -400,7 +416,9 @@ async def onBotConnect(bot) -> None:
             return
 
         elapsed = int(time.time() - start_time) if start_time else 0
-        commits = getCommitLog(old_head, getCurrentHead())
+        commits = await asyncio.to_thread(
+            lambda: getCommitLog(old_head, getCurrentHead())
+        )
         message = f"✅ 更新完成！用时 {elapsed} 秒\n{commits}"
 
         if group_id:
@@ -470,7 +488,9 @@ async def _safeFinish(matcher, message: str, **kwargs) -> None:
     发送失败（连接已被重载关闭）时静默降级，避免留下无意义的报错堆栈。
     """
     try:
-        await matcher.finish(message, **kwargs)
+        await asyncio.wait_for(
+            matcher.finish(message, **kwargs), timeout=SEND_TIMEOUT
+        )
     except FinishedException:
         raise
     except (asyncio.TimeoutError, TimeoutError):
@@ -544,19 +564,39 @@ async def runPull(force: bool = True) -> tuple[bool, str]:
     """
     cfg = getConfig()
     remote = cfg["remote"]
-    branch = cfg["branch"] or getCurrentBranch() or "main"
+    branch = cfg["branch"] or await asyncio.to_thread(getCurrentBranch) or "main"
 
     logger.info("检查仓库更新 (remote={}, branch={}, force={})", remote, branch, force)
-    return gitPull(remote, branch, force=force)
+    return await asyncio.to_thread(gitPull, remote, branch, force=force)
 
 
 # ── 命令 ──────────────────────────────────────────────────────────
-update_cmd = on_command("update", aliases={"pull"}, priority=20, block=True)
+update_cmd = on_command(
+    "update",
+    aliases={"pull"},
+    priority=20,
+    block=True,
+    permission=SUPERUSER,
+)
+
+
+def _is_superuser(event: Any) -> bool:
+    """显式检查触发者是否为 SUPERUSERS，避免权限配置被绕过。"""
+    try:
+        uid = str(event_user_id(event))
+    except Exception:
+        return False
+    superusers = getattr(get_driver().config, "superusers", set())
+    return uid in {str(item) for item in superusers}
 
 
 @update_cmd.handle()
 async def handleUpdate(bot, event):
-    """手动触发 git pull 并重启。"""
+    """手动触发 git pull 并重启（仅 SUPERUSERS）。"""
+    if not _is_superuser(event):
+        await _safeFinish(update_cmd, "❌ 权限不足：仅 SUPERUSERS 可使用 update 命令")
+        return
+
     cleanup = await reaction_cleanup(bot, event)
 
     # 解析参数：默认 force（部署环境常有未提交改动，强制同步远程）。
@@ -567,7 +607,7 @@ async def handleUpdate(bot, event):
     force = mode != "safe"
 
     try:
-        old_head = getCurrentHead()
+        old_head = await asyncio.to_thread(getCurrentHead)
         has_update, msg = await runPull(force=force)
 
         if not has_update:
@@ -635,9 +675,11 @@ async def scheduledPull():
     logger.info("定时拉取检查：开始执行")
     try:
         remote = cfg["remote"]
-        branch = cfg["branch"] or getCurrentBranch() or "main"
-        old_head = getCurrentHead()
-        has_update, msg = gitPull(remote, branch, force=False)
+        branch = cfg["branch"] or await asyncio.to_thread(getCurrentBranch) or "main"
+        old_head = await asyncio.to_thread(getCurrentHead)
+        has_update, msg = await asyncio.to_thread(
+            gitPull, remote, branch, force=False
+        )
 
         if has_update:
             if cfg["force_exit"]:
@@ -666,8 +708,12 @@ async def scheduledPull():
 def _parseTime(time_str: str) -> tuple[int, int]:
     """解析 'HH:MM' 格式的时间字符串。"""
     parts = time_str.strip().split(":")
+    if len(parts) > 2:
+        raise ValueError(f"非法时间格式: {time_str!r}")
     hour = int(parts[0])
     minute = int(parts[1]) if len(parts) > 1 else 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"时间超出范围: {time_str!r}")
     return hour, minute
 
 
@@ -688,17 +734,21 @@ if _cfg["enabled"]:
 
     # 定时模式（每天固定时间）
     if _schedule_type in ("cron", "both"):
-        _hour, _minute = _parseTime(_cfg["check_time"])
-        scheduler.add_job(
-            scheduledPull,
-            "cron",
-            hour=_hour,
-            minute=_minute,
-            id="update_cron",
-            replace_existing=True,
-            misfire_grace_time=300,
-        )
-        logger.info("定时拉取已注册: 每天 {:02d}:{:02d}", _hour, _minute)
+        try:
+            _hour, _minute = _parseTime(_cfg["check_time"])
+        except ValueError as e:
+            logger.warning("GIT_AUTO_PULL_TIME 配置非法，跳过定时任务: {}", e)
+        else:
+            scheduler.add_job(
+                scheduledPull,
+                "cron",
+                hour=_hour,
+                minute=_minute,
+                id="update_cron",
+                replace_existing=True,
+                misfire_grace_time=300,
+            )
+            logger.info("定时拉取已注册: 每天 {:02d}:{:02d}", _hour, _minute)
 
     # 间隔模式（每 N 分钟）
     if _schedule_type in ("interval", "both"):
