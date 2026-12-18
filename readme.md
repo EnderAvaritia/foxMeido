@@ -41,6 +41,7 @@ nb run
 | `HOST` | 监听地址，默认 `127.0.0.1` |
 | `PORT` | 监听端口 |
 | `COMMAND_START` | 指令前缀，默认 `[""]`（无前缀） |
+| `NICKNAME` | 机器人昵称，JSON 数组（如 `["小狐","foxmeido"]`），用于 AI 对话的昵称唤醒 |
 
 `.env` 示例：
 
@@ -402,9 +403,13 @@ python scripts/fix_curator_db.py
 
 ### AI 对话（可选，默认关闭）
 
-当群友 `@机器人` 的消息**没有被任何插件响应**时，自动进入 AI 对话流程。命令插件优先级为 1~20 且 `block=True`，本功能以最低优先级（99）兜底，只在无人响应时触发。
+当群友 `@机器人` 或用机器人昵称开头的消息**没有被任何插件响应**时，自动进入 AI 对话流程。命令插件优先级为 1~20 且 `block=True`，本功能以最低优先级（99）兜底，只在无人响应时触发。
 
-- 仅群聊生效；私聊和未 `@机器人` 的消息不会触发
+- 仅群聊生效；私聊不会触发
+- 唤醒方式由两个独立开关控制，**默认都关闭**，至少启用一个才会触发：
+  - `CHAT_WAKE_AT_ENABLED=true`：消息 `@机器人`
+  - `CHAT_WAKE_NAME_ENABLED=true`：消息以 `NICKNAME` 中配置的昵称开头（如 `小狐 这个游戏多少钱`）
+- 仅回复机器人消息（不 `@`、不带昵称）不会单独触发
 - 按群维护多轮上下文，独立存储于 `data/db/chat.db`（不依赖业务数据库）
 - 同一群并发请求串行处理，调用失败时回复统一错误提示
 - **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
@@ -415,6 +420,8 @@ python scripts/fix_curator_db.py
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `CHAT_ENABLED` | `false` | 是否启用 AI 对话 |
+| `CHAT_WAKE_AT_ENABLED` | `false` | 群聊 `@机器人` 唤醒 |
+| `CHAT_WAKE_NAME_ENABLED` | `false` | 群聊以 `NICKNAME` 中的昵称开头唤醒 |
 | `CHAT_API_BASE` | `https://api.openai.com/v1` | OpenAI-compatible API 地址 |
 | `CHAT_API_KEY` | — | API Key（启用时必填） |
 | `CHAT_MODEL` | `gpt-4o-mini` | 模型名 |
