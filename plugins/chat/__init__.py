@@ -1,15 +1,18 @@
 """
-chat.py - 群聊 @ 兜底 AI 对话
+chat - 群聊 @ 兜底 AI 对话
 
 当群友 @机器人 的消息没有被任何插件响应时，进入 AI 对话流程。
 matcher 优先级设为 99（所有命令插件为 1~20 且 block=True），
 因此只有前面的插件都没有拦截时才轮到本插件。
 
-默认关闭（CHAT_ENABLED=false），配置见 plugins/_chat_core.py / .env.example。
+默认关闭（CHAT_ENABLED=false），配置见 plugins/chat/config.py / .env.example。
 
-配置至少需要：
-    CHAT_ENABLED=true
-    CHAT_API_KEY=...
+模块结构：
+    config.py  配置读取
+    gate.py    触发条件判断
+    store.py   会话历史存储（独立 SQLite）
+    llm.py     OpenAI-compatible 调用与回复生成
+    __init__.py NoneBot matcher 与事件处理
 """
 
 from __future__ import annotations
@@ -21,13 +24,11 @@ from nonebot import on_message
 from nonebot.adapters import Event
 from nonebot.log import logger
 
-from plugins._chat_core import (
-    clean_question,
-    eligible_for_chat,
-    generate_reply,
-    get_chat_config,
-)
 from plugins.protocol import receive, send, text
+
+from .config import get_chat_config
+from .gate import clean_question, eligible_for_chat
+from .llm import generate_reply
 
 # 同一会话（群）串行处理，避免并发请求打乱上下文
 _chat_locks: dict[str, asyncio.Lock] = {}
@@ -55,6 +56,8 @@ chat_fallback = on_message(rule=_chat_rule, priority=99, block=False)
 
 @chat_fallback.handle()
 async def handle_chat(event: Event) -> None:
+    global _warned_not_ready
+
     config = get_chat_config()
     received = receive(event)
     if received is None:
@@ -65,7 +68,6 @@ async def handle_chat(event: Event) -> None:
         return
 
     if not config.ready:
-        global _warned_not_ready
         if not _warned_not_ready:
             _warned_not_ready = True
             logger.warning("CHAT_ENABLED=true 但 AI 对话配置不完整，已跳过")

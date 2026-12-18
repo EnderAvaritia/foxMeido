@@ -1,0 +1,113 @@
+"""
+config.py - AI 对话配置
+
+配置（.env）：
+    CHAT_ENABLED          是否启用（默认 false）
+    CHAT_API_BASE         OpenAI-compatible API 地址（默认 https://api.openai.com/v1）
+    CHAT_API_KEY          API Key（启用时必填）
+    CHAT_MODEL            模型名（默认 gpt-4o-mini）
+    CHAT_SYSTEM_PROMPT    系统提示词
+    CHAT_MAX_HISTORY      携带的历史消息条数（默认 12）
+    CHAT_TIMEOUT          单次请求超时秒数（默认 60）
+    CHAT_MAX_OUTPUT       回复最大字符数（默认 2000，<=0 不截断）
+    CHAT_MAX_TOKENS       单次回复最大 token 数（默认 1024）
+    CHAT_ALLOW_GROUPS     允许的群号，逗号分隔（留空 = 所有群）
+    CHAT_DB_PATH          对话历史 SQLite 路径（默认 data/db/chat.db）
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+
+from plugins.env_utils import _env_bool, _read_dotenv
+
+# 项目根目录：此文件位于 plugins/chat/，往上级 2 层
+_PROJECT_ROOT: str = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
+
+DEFAULT_API_BASE = "https://api.openai.com/v1"
+DEFAULT_MODEL = "gpt-4o-mini"
+DEFAULT_SYSTEM_PROMPT = (
+    "你是一个运行在 QQ 群里的 AI 助手。请用简洁、自然的中文回答，直接解决问题；"
+    "不确定的内容如实说明，不要编造。"
+)
+
+
+@dataclass(frozen=True)
+class ChatConfig:
+    """AI 对话配置快照。"""
+
+    enabled: bool
+    api_base: str
+    api_key: str
+    model: str
+    system_prompt: str
+    max_history: int
+    timeout: float
+    max_output: int
+    max_tokens: int
+    allow_groups: frozenset[int]
+    db_path: str
+
+    @property
+    def ready(self) -> bool:
+        """配置是否完整到可以发起请求。"""
+        return bool(self.api_base and self.api_key and self.model)
+
+
+def _int_env(key: str, default: int, *, minimum: int = 0) -> int:
+    """读取整数配置；非法值回退默认值。"""
+    raw = _read_dotenv(key)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(value, minimum)
+
+
+def _float_env(key: str, default: float, *, minimum: float = 0.1) -> float:
+    """读取浮点配置；非法值回退默认值。"""
+    raw = _read_dotenv(key)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return max(value, minimum)
+
+
+def parse_group_ids(raw: str) -> frozenset[int]:
+    """解析逗号/空格分隔的群号列表。"""
+    result: set[int] = set()
+    for part in re.split(r"[,，\s]+", raw.strip()):
+        part = part.strip()
+        if part.isdigit():
+            result.add(int(part))
+    return frozenset(result)
+
+
+def get_chat_config() -> ChatConfig:
+    """每次调用时从环境变量 / .env 读取配置。"""
+    db_path = _read_dotenv("CHAT_DB_PATH") or os.path.join("data", "db", "chat.db")
+    if not os.path.isabs(db_path):
+        db_path = os.path.join(_PROJECT_ROOT, db_path)
+
+    return ChatConfig(
+        enabled=_env_bool("CHAT_ENABLED", "false"),
+        api_base=(_read_dotenv("CHAT_API_BASE") or DEFAULT_API_BASE).strip(),
+        api_key=_read_dotenv("CHAT_API_KEY").strip(),
+        model=(_read_dotenv("CHAT_MODEL") or DEFAULT_MODEL).strip(),
+        system_prompt=_read_dotenv("CHAT_SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT,
+        max_history=_int_env("CHAT_MAX_HISTORY", 12),
+        timeout=_float_env("CHAT_TIMEOUT", 60.0),
+        max_output=_int_env("CHAT_MAX_OUTPUT", 2000),
+        max_tokens=_int_env("CHAT_MAX_TOKENS", 1024, minimum=1),
+        allow_groups=parse_group_ids(_read_dotenv("CHAT_ALLOW_GROUPS")),
+        db_path=db_path,
+    )
