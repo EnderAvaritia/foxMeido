@@ -133,6 +133,7 @@ async def send_reaction(
     face_id: str | None = None,
     *,
     is_add: bool = True,
+    respect_enabled: bool = True,
 ) -> bool:
     """发送或移除群消息表情回复。
 
@@ -142,12 +143,16 @@ async def send_reaction(
         message_id: 消息序号（OneBot V11 的 message_id / Milky 的 message_seq）
         face_id: QQ 表情 ID。为 None 时使用 .env 中配置的默认值
         is_add: True=添加，False=移除
+        respect_enabled: 是否检查 MESSAGE_REACTION_ENABLED（移除操作可绕过）
 
     Returns:
         bool: 是否成功发送（False 表示协议端不支持或不是群聊）
     """
+    enabled, default_face, _ = get_reaction_config()
+    if respect_enabled and not enabled:
+        return False
     if face_id is None:
-        _, face_id, _ = get_reaction_config()
+        face_id = default_face
 
     try:
         seq = int(message_id)
@@ -180,7 +185,14 @@ async def remove_reaction(
     face_id: str | None = None,
 ) -> bool:
     """移除群消息表情回复（便捷函数）。"""
-    return await send_reaction(bot, group_id, message_id, face_id=face_id, is_add=False)
+    return await send_reaction(
+        bot,
+        group_id,
+        message_id,
+        face_id=face_id,
+        is_add=False,
+        respect_enabled=False,
+    )
 
 
 async def reaction_cleanup(
@@ -208,19 +220,29 @@ async def reaction_cleanup(
     Returns:
         移除表情的 async callable，如果禁用自动移除或提取失败返回 None
     """
+    enabled, default_face, auto_remove = get_reaction_config()
+    if not enabled:
+        return None
+
     msg = receive(event)
     ref = msg.message if msg is not None else None
     if ref is None or ref.chat.scene != "group":
         return None
 
-    if not await send_reaction(bot, ref.chat.peer_id, ref.seq, face_id):
+    resolved_face = face_id or default_face
+    if not await send_reaction(
+        bot,
+        ref.chat.peer_id,
+        ref.seq,
+        resolved_face,
+        respect_enabled=False,
+    ):
         return None
 
-    _, _, auto_remove = get_reaction_config()
     if not auto_remove:
         return None
 
     async def _remove():
-        await remove_reaction(bot, ref.chat.peer_id, ref.seq, face_id)
+        await remove_reaction(bot, ref.chat.peer_id, ref.seq, resolved_face)
 
     return _remove
