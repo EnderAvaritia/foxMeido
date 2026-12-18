@@ -10,7 +10,7 @@ pi.py - 调用 pi 命令行 AI agent（https://github.com/earendil-works/pi）
          默认仅 NoneBot SUPERUSERS 可用；可用 PI_ALLOW_GROUPS / PI_ALLOW_USERS 开放。
 
 配置（.env）：
-    PI_ENABLED        是否启用（默认 true）
+    PI_ENABLED        是否启用（默认 false，需显式开启）
     PI_CLI            pi 可执行文件路径（默认 pi；Windows 若无法直接调用请指向 exe/wrapper）
     PI_MODEL          指定模型（可选，如 sonnet:high；留空用 pi 默认模型）
     PI_WORKDIR        pi 工作目录（默认项目根目录，agent 可读写该目录下的文件）
@@ -185,7 +185,7 @@ async def handle_function(bot, event, args: Message = CommandArg()):
     }
 
     # 未启用或未安装 pi：静默忽略，不回复任何消息
-    if not _env_bool("PI_ENABLED", "true"):
+    if not _env_bool("PI_ENABLED", "false"):
         logger.debug("pi 功能未启用（PI_ENABLED=false），忽略请求")
         return
     if not _cli_available(cfg["cli"]):

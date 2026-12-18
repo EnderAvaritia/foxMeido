@@ -400,9 +400,36 @@ python scripts/fix_curator_db.py
 | `GIT_AUTO_PULL_FORCE_EXIT` | `false` | 是否主动退出进程。默认 `false`：交给 NoneBot 自动重载；`true`：主动退出，由 `RESTART_CMD` / 进程管理器接管 |
 | `GIT_AUTO_PULL_BRANCH` | — | 目标分支（留空自动检测当前分支） |
 
-### pi 调用（可选）
+### AI 对话（可选，默认关闭）
+
+当群友 `@机器人` 的消息**没有被任何插件响应**时，自动进入 AI 对话流程。命令插件优先级为 1~20 且 `block=True`，本功能以最低优先级（99）兜底，只在无人响应时触发。
+
+- 仅群聊生效；私聊和未 `@机器人` 的消息不会触发
+- 按群维护多轮上下文，独立存储于 `data/db/chat.db`（不依赖业务数据库）
+- 同一群并发请求串行处理，调用失败时回复统一错误提示
+- **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
+
+**配置（`.env`）：**
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `CHAT_ENABLED` | `false` | 是否启用 AI 对话 |
+| `CHAT_API_BASE` | `https://api.openai.com/v1` | OpenAI-compatible API 地址 |
+| `CHAT_API_KEY` | — | API Key（启用时必填） |
+| `CHAT_MODEL` | `gpt-4o-mini` | 模型名 |
+| `CHAT_SYSTEM_PROMPT` | 内置提示词 | 系统提示词 |
+| `CHAT_MAX_HISTORY` | `12` | 携带的历史消息条数 |
+| `CHAT_TIMEOUT` | `60` | 单次请求超时秒数 |
+| `CHAT_MAX_OUTPUT` | `2000` | 回复最大字符数（`<=0` 不截断） |
+| `CHAT_MAX_TOKENS` | `1024` | 单次回复最大 token 数 |
+| `CHAT_ALLOW_GROUPS` | — | 允许使用的群号，逗号分隔（留空 = 所有群） |
+| `CHAT_DB_PATH` | `data/db/chat.db` | 对话历史 SQLite 路径 |
+
+### pi 调用（可选，默认关闭）
 
 在 QQ 里调用 [pi](https://github.com/earendil-works/pi) 命令行 AI agent。`pi` 以**完整 agent**模式运行（可读写文件、执行 shell 命令），在**服务器当前工作目录**下工作。
+
+> 与上面的 AI 对话功能定位重叠且权限更大，默认关闭（`PI_ENABLED=false`），需要时显式开启，或改用更安全的 AI 对话功能。
 
 > ⚠️ **安全提示**：完整 agent 能力等同把服务器 shell 暴露给了使用者。默认仅 NoneBot **SUPERUSERS** 可用；向群/个人开放前务必评估风险，建议把 `PI_WORKDIR` 收窄到隔离目录。
 
@@ -428,7 +455,7 @@ pi 把 plugins 下所有 Python 文件改成 4 空格缩进
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `PI_ENABLED` | `true` | 是否启用 pi 命令 |
+| `PI_ENABLED` | `false` | 是否启用 pi 命令 |
 | `PI_CLI` | `pi` | pi 可执行文件路径（Windows 下若无法直接调用，请指向 exe/wrapper） |
 | `PI_MODEL` | — | 指定模型（如 `sonnet:high`；留空用 pi 默认模型） |
 | `PI_WORKDIR` | 项目根目录 | pi 工作目录，agent 可读写该目录下的文件 |
@@ -474,6 +501,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 
 - Steam 商店链接 → `plugins/idAuto.py`（如发送 `https://store.steampowered.com/app/3251240`）
 - 发行商链接 → `plugins/pubAuto.py`（如发送 `https://store.steampowered.com/publisher/...`）
+- 群聊 `@机器人` 且未被任何插件响应 → `plugins/chat.py`（需 `CHAT_ENABLED=true`，默认关闭）
 
 > 工具/库模块（`config` / `env_utils` / `steam_utils` / `playwright_utils` / `error_logger` / `message_reaction` / `protocol/` / `db/`）不对应任何指令，见下方「项目结构」。
 
@@ -534,7 +562,9 @@ foxMeido/
     ├── unreported.py     # 输出未报告记录
     ├── queryWishlist.py  # 查询愿望单记录
     ├── calendar.py       # Steam 个人日历截图
-    ├── pi.py             # 调用 pi 命令行 AI agent（完整 agent + 白名单鉴权）
+    ├── chat.py           # 群聊 @ 未被插件响应时的兜底 AI 对话（默认关闭）
+    ├── _chat_core.py     # AI 对话核心：配置 / 历史存储 / LLM 调用（下划线开头，NoneBot 不加载为插件）
+    ├── pi.py             # 调用 pi 命令行 AI agent（完整 agent + 白名单鉴权，默认关闭）
     └── db/                 # 数据库抽象层（sqlite / noco 双后端指令）
         ├── __init__.py     #   抽象层：DatabaseBackend 接口 + get_backend() 工厂
         ├── base.py         #   DatabaseBackend 抽象基类（接口定义）
