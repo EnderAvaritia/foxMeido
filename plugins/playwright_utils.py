@@ -227,7 +227,7 @@ async def _save_failure_screenshot(page, label: str) -> str | None:
     """
     截图失败时，尝试保存当前页面可见内容用于调试。
 
-    保存到 ``logs/failed_screenshot_<label>_<时间戳>.png``。
+    保存到 ``log/failed_screenshot_<label>_<时间戳>.png``。
     page 必须仍是可用状态（未关闭）。
 
     Args:
@@ -543,7 +543,7 @@ async def _screenshot_element(page, xpath: str) -> bytes | None:
     """
     截取页面中指定 XPath 元素的截图。
 
-    若元素截图失败，自动尝试保存当前页面的完整快照到 logs/ 以便调试。
+    若元素截图失败，自动尝试保存当前页面的完整快照到 log/ 以便调试。
     """
     try:
         return await page.locator(f'xpath={xpath}').screenshot()
