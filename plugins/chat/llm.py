@@ -18,6 +18,7 @@ from nonebot.log import logger
 from plugins.env_utils import get_httpx_proxy
 
 from .config import ChatConfig
+from .context import build_user_content
 from .gate import clean_question
 from .store import append_history, load_history
 from .tools import ToolContext, ToolRegistry, ToolResult
@@ -37,9 +38,9 @@ class ChatResult:
 
 def build_messages(
     config: ChatConfig,
-    history: list[dict[str, str]],
-    user_content: str,
-) -> list[dict[str, str]]:
+    history: list[dict[str, Any]],
+    user_content: str | list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """组装发送给模型的消息列表。"""
     messages: list[dict[str, Any]] = []
     if config.system_prompt:
@@ -226,8 +227,10 @@ async def generate_reply(
     question: str,
     *,
     user_key: str | None = None,
+    quoted_text: str = "",
+    image_data_urls: list[str] | None = None,
 ) -> ChatResult:
-    """生成一次回复（支持工具调用），并在成功后写入会话历史。"""
+    """生成一次回复（支持引用/图片上下文与工具调用），并在成功后写入会话历史。"""
     if not config.ready:
         raise RuntimeError("AI 对话配置不完整：请设置 CHAT_API_KEY / CHAT_MODEL / CHAT_API_BASE")
 
@@ -243,7 +246,12 @@ async def generate_reply(
         logger.warning("读取对话历史失败，按空历史继续: {}: {}", type(exc).__name__, exc)
         history = []
 
-    user_content = f"{speaker}: {question}" if speaker else question
+    user_content, stored_user_content = build_user_content(
+        speaker,
+        question,
+        quoted_text=quoted_text,
+        image_data_urls=image_data_urls,
+    )
     messages: list[dict[str, Any]] = build_messages(config, history, user_content)
 
     effective_user_key = user_key or speaker or session
@@ -329,7 +337,7 @@ async def generate_reply(
             append_history,
             config.db_path,
             session,
-            [("user", user_content), ("assistant", stored_assistant)],
+            [("user", stored_user_content), ("assistant", stored_assistant)],
         )
     except Exception as exc:  # noqa: BLE001 - 历史写入失败不能丢弃已生成的回复
         logger.warning("保存对话历史失败（不影响本次回复）: {}: {}", type(exc).__name__, exc)

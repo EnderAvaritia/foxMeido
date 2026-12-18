@@ -12,6 +12,7 @@ chat - 群聊 @ 兜底 AI 对话
 模块结构：
     config.py  配置读取
     gate.py    触发条件判断
+    context.py 引用消息 / 图片上下文提取
     limits.py  冷却 / 会话锁 / 并发限制
     tools.py   工具注册表
     store.py   会话历史存储（独立 SQLite）
@@ -30,6 +31,7 @@ from nonebot.log import logger
 from plugins.protocol import image, receive, send, text
 
 from .config import get_chat_config
+from .context import extract_image_urls, extract_quoted_text, load_image_data_urls
 from .gate import clean_question, eligible_for_chat
 from .limits import CooldownLimiter, LoopSemaphorePool, SessionLockPool
 from .llm import generate_reply
@@ -87,18 +89,36 @@ async def handle_chat(event: Event) -> None:
         return
 
     session = f"group-{received.group_id}"
+    quoted_text = extract_quoted_text(event)
+    image_urls = extract_image_urls(event)
+    if image_urls and not config.vision_enabled:
+        quoted_text = (
+            f"{quoted_text}\n\n[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
+            if quoted_text
+            else f"[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
+        )
     reply_text = "❌ AI 回复失败，请稍后重试。"
     images: list[bytes] = []
     try:
         semaphore = _chat_semaphores.get(config.max_concurrent)
         async with semaphore:
             async with _chat_session_locks.hold(session):
+                image_data_urls: list[str] = []
+                if config.vision_enabled and image_urls:
+                    image_data_urls = await load_image_data_urls(
+                        image_urls,
+                        max_images=config.vision_max_images,
+                        max_bytes=config.vision_max_image_bytes,
+                        timeout=config.vision_timeout_seconds,
+                    )
                 result = await generate_reply(
                     config,
                     session,
                     received.nickname,
                     question,
                     user_key=str(received.user_id),
+                    quoted_text=quoted_text,
+                    image_data_urls=image_data_urls,
                 )
         reply_text = result.text
         images = result.images

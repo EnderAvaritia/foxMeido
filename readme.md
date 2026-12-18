@@ -416,6 +416,7 @@ python scripts/fix_curator_db.py
 - **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
 - 若同时启用 AI 生图（`PAINT_ENABLED=true` 且配置完整），对话模型可通过 `generate_image` 工具在回复中直接发图（需要模型支持 function calling）
 - 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
+- 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）
 
 **配置（`.env`）：**
 
@@ -439,6 +440,10 @@ python scripts/fix_curator_db.py
 | `CHAT_MAX_TOOL_CALLS` | `4` | 单轮最多执行的工具调用数 |
 | `CHAT_TOOL_TIMEOUT_SECONDS` | `30` | 单个工具调用超时秒数 |
 | `CHAT_STEAM_TOOLS_ENABLED` | `true` | 是否向模型提供 Steam 只读工具 |
+| `CHAT_VISION_ENABLED` | `false` | 是否启用图片理解（需模型支持多模态输入） |
+| `CHAT_VISION_MAX_IMAGES` | `2` | 单条消息最多携带的图片数（1-4） |
+| `CHAT_VISION_MAX_IMAGE_BYTES` | `5242880` | 单张图片最大字节数（默认 5 MiB） |
+| `CHAT_VISION_TIMEOUT_SECONDS` | `15` | 图片下载超时秒数 |
 | `CHAT_ALLOW_GROUPS` | — | 允许使用的群号，逗号分隔（留空 = 所有群） |
 | `CHAT_DB_PATH` | `data/db/chat.db` | 对话历史 SQLite 路径 |
 
@@ -612,6 +617,7 @@ foxMeido/
     │   ├── __init__.py   #   NoneBot matcher 与事件处理
     │   ├── config.py     #   配置读取
     │   ├── gate.py       #   触发条件判断
+    │   ├── context.py    #   引用消息与图片上下文提取
     │   ├── limits.py     #   冷却、会话锁与并发限制
     │   ├── tools.py      #   工具注册表、校验与超时
     │   ├── store.py      #   会话历史存储（独立 SQLite）
