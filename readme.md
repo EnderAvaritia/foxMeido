@@ -408,6 +408,7 @@ python scripts/fix_curator_db.py
 - 按群维护多轮上下文，独立存储于 `data/db/chat.db`（不依赖业务数据库）
 - 同一群并发请求串行处理，调用失败时回复统一错误提示
 - **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
+- 若同时启用 AI 生图（`PAINT_ENABLED=true` 且配置完整），对话模型可通过 `generate_image` 工具在回复中直接发图（需要模型支持 function calling）
 
 **配置（`.env`）：**
 
@@ -424,6 +425,28 @@ python scripts/fix_curator_db.py
 | `CHAT_MAX_TOKENS` | `1024` | 单次回复最大 token 数 |
 | `CHAT_ALLOW_GROUPS` | — | 允许使用的群号，逗号分隔（留空 = 所有群） |
 | `CHAT_DB_PATH` | `data/db/chat.db` | 对话历史 SQLite 路径 |
+
+### AI 生图（可选，默认关闭）
+
+支持两种入口：
+
+- 命令：`paint <提示词>`（别名 `画图` / `绘画`）
+- AI 对话：启用后，对话模型可调用 `generate_image` 工具，在回复中直接发送生成的图片
+
+调用 OpenAI-compatible 的 `/images/generations` 接口，兼容 `b64_json` 与 `url` 两种返回；同一用户默认有 10 秒冷却时间。`PAINT_API_BASE` / `PAINT_API_KEY` 留空时回退到 `CHAT_API_BASE` / `CHAT_API_KEY`。
+
+**配置（`.env`）：**
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `PAINT_ENABLED` | `false` | 是否启用 AI 生图 |
+| `PAINT_API_BASE` | 回退 `CHAT_API_BASE`，再回退 `https://api.openai.com/v1` | OpenAI-compatible API 地址 |
+| `PAINT_API_KEY` | 回退 `CHAT_API_KEY` | API Key（启用时必填） |
+| `PAINT_MODEL` | `gpt-image-1` | 图片模型名（按供应商实际模型填写） |
+| `PAINT_SIZE` | `1024x1024` | 默认图片尺寸（`宽x高`） |
+| `PAINT_TIMEOUT` | `120` | 单次请求超时秒数 |
+| `PAINT_COOLDOWN_SECONDS` | `10` | 同一用户两次生图最小间隔秒数（`0` 不限制） |
+| `PAINT_MAX_PROMPT_LENGTH` | `1000` | 提示词最大字符数 |
 
 ### pi 调用（可选，默认关闭）
 
@@ -494,7 +517,8 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动） |
 | `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
-| `pi <问题>` | — | `plugins/pi.py` | 调用 pi AI agent（完整 agent：可读写文件、执行命令，按群持久记忆，需白名单授权；未启用/未安装时静默忽略） |
+| `paint <提示词>` | `画图` `绘画` | `plugins/paint/` | AI 生图（OpenAI-compatible Images API，默认关闭，需配置 `PAINT_ENABLED=true`） |
+| `pi <问题>` | — | `plugins/pi.py` | 调用 pi AI agent（完整 agent：可读写文件、执行命令，按群持久记忆，需白名单授权；默认关闭，未启用/未安装时静默忽略） |
 | `help` | — | `plugins/help.py` | 显示帮助 |
 
 **自动触发（不对应指令）：**
@@ -567,7 +591,11 @@ foxMeido/
     │   ├── config.py     #   配置读取
     │   ├── gate.py       #   触发条件判断
     │   ├── store.py      #   会话历史存储（独立 SQLite）
-    │   └── llm.py        #   OpenAI-compatible 调用与回复生成
+    │   └── llm.py        #   OpenAI-compatible 调用、生图工具与回复生成
+    ├── paint/            # AI 生图（默认关闭，paint / 画图 / 绘画 命令 + 对话工具）
+    │   ├── __init__.py   #   paint 命令入口
+    │   ├── config.py     #   配置读取
+    │   └── service.py    #   Images API 调用与冷却限制
     ├── pi.py             # 调用 pi 命令行 AI agent（完整 agent + 白名单鉴权，默认关闭）
     └── db/                 # 数据库抽象层（sqlite / noco 双后端指令）
         ├── __init__.py     #   抽象层：DatabaseBackend 接口 + get_backend() 工厂

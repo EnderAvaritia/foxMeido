@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -163,19 +164,21 @@ def test_history_roundtrip_and_isolation(tmp_path):
 
 def test_generate_reply_uses_history_and_persists(monkeypatch, tmp_path):
     config = _enabled_config(tmp_path)
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: None)
     seen: list[list[dict[str, str]]] = []
 
-    async def fake_call_llm(_config, messages):
+    async def fake_call_llm(_config, messages, tools=None):
         seen.append(messages)
-        return f"答案{len(seen)}"
+        return {"role": "assistant", "content": f"答案{len(seen)}"}
 
     monkeypatch.setattr(llm, "call_llm", fake_call_llm)
 
     first = asyncio.run(llm.generate_reply(config, "group-1", "alice", "第一问"))
     second = asyncio.run(llm.generate_reply(config, "group-1", "bob", "第二问"))
 
-    assert first == "答案1"
-    assert second == "答案2"
+    assert first.text == "答案1"
+    assert first.images == []
+    assert second.text == "答案2"
     assert seen[0] == [
         {"role": "system", "content": chat_config.DEFAULT_SYSTEM_PROMPT},
         {"role": "user", "content": "alice: 第一问"},
@@ -196,21 +199,110 @@ def test_generate_reply_uses_history_and_persists(monkeypatch, tmp_path):
 
 def test_generate_reply_truncates_and_skips_persist_on_error(monkeypatch, tmp_path):
     config = _enabled_config(tmp_path, CHAT_MAX_OUTPUT="4")
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: None)
 
-    async def long_call(_config, _messages):
-        return "123456789"
+    async def long_call(_config, _messages, tools=None):
+        return {"role": "assistant", "content": "123456789"}
 
     monkeypatch.setattr(llm, "call_llm", long_call)
     reply = asyncio.run(llm.generate_reply(config, "group-1", "alice", "hi"))
-    assert reply == "1234…"
+    assert reply.text == "1234…"
 
-    async def failing_call(_config, _messages):
+    async def failing_call(_config, _messages, tools=None):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(llm, "call_llm", failing_call)
     with pytest.raises(RuntimeError):
         asyncio.run(llm.generate_reply(config, "group-2", "alice", "hi"))
     assert store.load_history(config.db_path, "group-2", 10) == []
+
+
+def test_generate_reply_executes_paint_tool(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: object())
+    calls: list[dict] = []
+
+    async def fake_call_llm(_config, messages, tools=None):
+        calls.append(
+            {
+                "messages": [dict(item) for item in messages],
+                "tools": tools,
+            }
+        )
+        if len(calls) == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "generate_image",
+                            "arguments": json.dumps({"prompt": "一只猫"}),
+                        },
+                    }
+                ],
+            }
+        return {"role": "assistant", "content": "画好了"}
+
+    executed: list[tuple[str, str, str]] = []
+
+    async def fake_execute_tool(name, arguments, user_key):
+        executed.append((name, arguments, user_key))
+        return "图片已生成", b"PNGDATA"
+
+    monkeypatch.setattr(llm, "call_llm", fake_call_llm)
+    monkeypatch.setattr(llm, "_execute_tool", fake_execute_tool)
+
+    result = asyncio.run(
+        llm.generate_reply(
+            config, "group-1", "alice", "画一只猫", user_key="10001"
+        )
+    )
+
+    assert result.text == "画好了"
+    assert result.images == [b"PNGDATA"]
+    assert executed == [
+        ("generate_image", json.dumps({"prompt": "一只猫"}), "10001")
+    ]
+    assert calls[0]["tools"] is not None
+    assert calls[1]["messages"][-2]["role"] == "assistant"
+    assert calls[1]["messages"][-2]["tool_calls"][0]["id"] == "call_1"
+    assert calls[1]["messages"][-1] == {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "图片已生成",
+    }
+
+
+def test_execute_tool_handles_invalid_arguments(monkeypatch):
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: object())
+    text, image = asyncio.run(llm._execute_tool("generate_image", "not json", "u"))
+    assert "JSON" in text
+    assert image is None
+
+    text, image = asyncio.run(llm._execute_tool("unknown", "{}", "u"))
+    assert "未知工具" in text
+    assert image is None
+
+
+def test_execute_tool_calls_paint_service(monkeypatch):
+    from plugins.paint import service as paint_service
+
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: object())
+
+    async def fake_generate(_config, _user_key, prompt, size=None):
+        assert prompt == "cat"
+        assert size is None
+        return b"IMG"
+
+    monkeypatch.setattr(paint_service, "generate_for_user", fake_generate)
+    text, image = asyncio.run(
+        llm._execute_tool("generate_image", '{"prompt": "cat"}', "u1")
+    )
+    assert image == b"IMG"
+    assert "已生成" in text
 
 
 def test_call_llm_builds_request_and_parses_content(monkeypatch, tmp_path):
@@ -222,7 +314,7 @@ def test_call_llm_builds_request_and_parses_content(monkeypatch, tmp_path):
         text = ""
 
         def json(self):
-            return {"choices": [{"message": {"content": "hello"}}]}
+            return {"choices": [{"message": {"role": "assistant", "content": "hello"}}]}
 
     class FakeClient:
         def __init__(self, **kwargs):
@@ -239,11 +331,47 @@ def test_call_llm_builds_request_and_parses_content(monkeypatch, tmp_path):
             return FakeResponse()
 
     monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
-    reply = asyncio.run(llm.call_llm(config, [{"role": "user", "content": "hi"}]))
-    assert reply == "hello"
+    message = asyncio.run(
+        llm.call_llm(config, [{"role": "user", "content": "hi"}])
+    )
+    assert message == {"role": "assistant", "content": "hello"}
     assert captured["url"] == "https://example.com/v1/chat/completions"
     assert captured["headers"]["Authorization"] == "Bearer sk-test"
     assert captured["json"]["model"] == chat_config.DEFAULT_MODEL
+    assert "tools" not in captured["json"]
+
+
+def test_call_llm_includes_tools_when_provided(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+    captured: dict = {}
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["json"] = json
+            return FakeResponse()
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
+    tools = [{"type": "function", "function": {"name": "generate_image"}}]
+    asyncio.run(
+        llm.call_llm(config, [{"role": "user", "content": "hi"}], tools=tools)
+    )
+    assert captured["json"]["tools"] == tools
 
 
 def test_call_llm_raises_on_http_error(monkeypatch, tmp_path):
@@ -271,8 +399,34 @@ def test_call_llm_raises_on_http_error(monkeypatch, tmp_path):
         asyncio.run(llm.call_llm(config, [{"role": "user", "content": "hi"}]))
 
 
+def test_call_llm_raises_on_malformed_response(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse()
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(RuntimeError, match="格式异常"):
+        asyncio.run(llm.call_llm(config, [{"role": "user", "content": "hi"}]))
+
+
 def test_extract_content_handles_list_parts():
-    data = {"choices": [{"message": {"content": [{"text": "a"}, {"text": "b"}]}}]}
-    assert llm._extract_content(data) == "ab"
-    with pytest.raises(RuntimeError):
-        llm._extract_content({})
+    assert llm.extract_content({"content": [{"text": "a"}, {"text": "b"}]}) == "ab"
+    assert llm.extract_content({}) == ""

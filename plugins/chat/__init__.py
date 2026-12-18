@@ -24,7 +24,7 @@ from nonebot import on_message
 from nonebot.adapters import Event
 from nonebot.log import logger
 
-from plugins.protocol import receive, send, text
+from plugins.protocol import image, receive, send, text
 
 from .config import get_chat_config
 from .gate import clean_question, eligible_for_chat
@@ -74,11 +74,27 @@ async def handle_chat(event: Event) -> None:
         return
 
     session = f"group-{received.group_id}"
+    reply_text = "❌ AI 回复失败，请稍后重试。"
+    images: list[bytes] = []
     try:
         async with _get_lock(session):
-            reply = await generate_reply(config, session, received.nickname, question)
+            result = await generate_reply(
+                config,
+                session,
+                received.nickname,
+                question,
+                user_key=str(received.user_id),
+            )
+        reply_text = result.text
+        images = result.images
     except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
         logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
-        reply = "❌ AI 回复失败，请稍后重试。"
 
-    await send(text(reply), matcher=chat_fallback, finish=True)
+    message = text("")
+    if reply_text:
+        message += text(reply_text)
+    for index, data in enumerate(images):
+        if reply_text or index > 0:
+            message += text("\n")
+        message += image(raw=data)
+    await send(message, matcher=chat_fallback, finish=True)
