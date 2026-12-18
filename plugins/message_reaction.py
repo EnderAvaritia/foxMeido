@@ -37,59 +37,15 @@ message_reaction.py - 消息表情回复模块
 
 from __future__ import annotations
 
-import os
-import re
 from typing import Any
 
 from nonebot.log import logger
 
+from plugins.env_utils import _read_dotenv
 from plugins.protocol.identity import ChatRef, MessageRef, receive
 from plugins.protocol.reaction import get_reaction_ops
 
-# ── 项目根目录 ────────────────────────────────────────────────
-# 此文件位于 plugins/ 下，往上级 2 层
-_PROJECT_ROOT: str = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-# ── 配置读取（兼容混入 Python 代码的 .env 文件） ─────────────
-
-
-def _read_dotenv(key: str) -> str:
-    """直接从 .env 文件逐行扫描读取变量值（兜底方案）。
-
-    支持行内注释：``KEY=VALUE  # comment`` 会返回 ``VALUE``。
-    """
-    value = os.getenv(key, "")
-    if value:
-        return value.split("#")[0].strip()
-    env_name = os.getenv("ENVIRONMENT", "")
-    candidates: list[str] = []
-    if env_name:
-        candidates.append(f".env.{env_name}")
-    candidates.append(".env")
-    for fname in candidates:
-        fpath = os.path.join(_PROJECT_ROOT, fname)
-        if not os.path.isfile(fpath):
-            continue
-        try:
-            with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    m = re.match(r"export\s+", line)
-                    if m:
-                        line = line[m.end() :]
-                    m = re.match(rf"({re.escape(key)})\s*=\s*(.*)", line)
-                    if m:
-                        val = m.group(2).strip().strip('"').strip("'")
-                        # 去掉行内注释
-                        val = val.split("#")[0].strip()
-                        if val:
-                            return val
-        except OSError:
-            continue
-    return os.getenv(key, "")
+# ── 配置读取（统一走 env_utils） ─────────────────────────────
 
 
 def get_reaction_config() -> tuple[bool, str, bool]:

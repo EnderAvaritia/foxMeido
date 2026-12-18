@@ -38,6 +38,7 @@ from nonebot.exception import FinishedException
 from nonebot.log import logger
 from nonebot.plugin import on_command
 
+from plugins.env_utils import _read_dotenv as _readDotenv
 from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import (
     SendError,
@@ -65,32 +66,7 @@ SEND_TIMEOUT: float = 10.0
 _GIT_EXECUTABLE: str = "git"
 
 
-# ── 配置读取 ──────────────────────────────────────────────────────
-def _readDotenv(key: str) -> str:
-    """从 os.environ 或 .env 文件读配置。"""
-    val = os.environ.get(key, "")
-    if val:
-        return val.split("#")[0].strip()
-    env_path = BASE_DIR / ".env"
-    if not env_path.is_file():
-        return ""
-    try:
-        text = env_path.read_text(encoding="utf-8", errors="ignore")
-        for line in text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            m = re.match(r"export\s+", line)
-            if m:
-                line = line[m.end():]
-            m = re.match(rf"({re.escape(key)})\s*=\s*(.*)", line)
-            if m:
-                val = m.group(2).strip().strip('"').strip("'")
-                val = val.split("#")[0].strip()
-                return val
-    except OSError:
-        pass
-    return ""
+# ── 配置读取（统一走 env_utils） ────────────────────────────────
 
 
 def getConfig() -> dict[str, Any]:
