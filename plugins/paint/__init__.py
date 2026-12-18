@@ -2,7 +2,7 @@
 paint - AI 生图命令
 
 用法：
-    /paint <提示词>    生成图片并发送（别名：画图 / 绘画）
+    paint <提示词>    生成图片并发送（别名：画图 / 绘画）
 
 配置见 plugins/paint/config.py 与 .env.example，默认关闭（PAINT_ENABLED=false）。
 """

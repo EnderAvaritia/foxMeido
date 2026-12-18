@@ -10,6 +10,7 @@ config.py - AI 生图配置
     PAINT_TIMEOUT              单次请求超时秒数（默认 120）
     PAINT_COOLDOWN_SECONDS     同一用户两次生图的最小间隔秒数（默认 10，0 不限制）
     PAINT_MAX_PROMPT_LENGTH    提示词最大字符数（默认 1000）
+    PAINT_MAX_IMAGE_BYTES      单张图片最大字节数（默认 10 MiB）
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class PaintConfig:
     timeout: float
     cooldown_seconds: float
     max_prompt_length: int
+    max_image_bytes: int = 10 * 1024 * 1024
 
     @property
     def ready(self) -> bool:
@@ -119,5 +121,11 @@ def get_paint_config() -> PaintConfig:
         ),
         max_prompt_length=_int_env(
             "PAINT_MAX_PROMPT_LENGTH", 1000, minimum=1, maximum=4000
+        ),
+        max_image_bytes=_int_env(
+            "PAINT_MAX_IMAGE_BYTES",
+            10 * 1024 * 1024,
+            minimum=1024,
+            maximum=50 * 1024 * 1024,
         ),
     )
