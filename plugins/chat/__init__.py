@@ -28,7 +28,7 @@ from nonebot import on_message
 from nonebot.adapters import Event
 from nonebot.log import logger
 
-from plugins.protocol import image, receive, send, text
+from plugins.protocol import SendError, image, markdown, receive, send, text
 
 from .config import get_chat_config
 from .context import extract_image_urls, extract_quoted_text, load_image_data_urls
@@ -124,6 +124,13 @@ async def handle_chat(event: Event) -> None:
         images = result.images
     except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
         logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
+
+    if config.markdown_enabled and reply_text and not images:
+        try:
+            await send(markdown(reply_text), matcher=chat_fallback, finish=True)
+        except SendError:
+            await send(text(reply_text), matcher=chat_fallback, finish=True)
+        return
 
     message = text("")
     if reply_text:
