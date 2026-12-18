@@ -42,8 +42,14 @@ class DatabaseBackend(ABC):
         table: str,
         where: list[tuple[str, str, Any]] | None = None,
         sort: str = "",
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        """查询记录列表，返回 {"list": [...], "pageInfo": {"totalRows": n}}。失败返回 {"error": ...}。"""
+        """查询记录列表，返回 {"list": [...], "pageInfo": {"totalRows": n}}。失败返回 {"error": ...}。
+
+        limit 为 None 时返回全部匹配记录；offset 从 0 开始。
+        """
 
     @abstractmethod
     def create_record(self, table: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -54,3 +60,13 @@ class DatabaseBackend(ABC):
         self, table: str, record_id: int, payload: dict[str, Any]
     ) -> dict[str, Any]:
         """更新指定 id 的记录，返回更新后的记录（含 "id"）。失败返回 {"error": ...}。"""
+
+
+def is_error_result(result: Any) -> bool:
+    """判断后端返回值是否为错误字典。"""
+    return isinstance(result, dict) and "error" in result
+
+
+def is_empty_result(result: Any) -> bool:
+    """判断后端返回值是否为空结果（空字符串 / 空列表）。"""
+    return result == "" or result == []
