@@ -501,7 +501,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 
 - Steam 商店链接 → `plugins/idAuto.py`（如发送 `https://store.steampowered.com/app/3251240`）
 - 发行商链接 → `plugins/pubAuto.py`（如发送 `https://store.steampowered.com/publisher/...`）
-- 群聊 `@机器人` 且未被任何插件响应 → `plugins/chat.py`（需 `CHAT_ENABLED=true`，默认关闭）
+- 群聊 `@机器人` 且未被任何插件响应 → `plugins/chat/`（需 `CHAT_ENABLED=true`，默认关闭）
 
 > 工具/库模块（`config` / `env_utils` / `steam_utils` / `playwright_utils` / `error_logger` / `message_reaction` / `protocol/` / `db/`）不对应任何指令，见下方「项目结构」。
 
@@ -562,8 +562,12 @@ foxMeido/
     ├── unreported.py     # 输出未报告记录
     ├── queryWishlist.py  # 查询愿望单记录
     ├── calendar.py       # Steam 个人日历截图
-    ├── chat.py           # 群聊 @ 未被插件响应时的兜底 AI 对话（默认关闭）
-    ├── _chat_core.py     # AI 对话核心：配置 / 历史存储 / LLM 调用（下划线开头，NoneBot 不加载为插件）
+    ├── chat/             # 群聊 @ 未被插件响应时的兜底 AI 对话（默认关闭）
+    │   ├── __init__.py   #   NoneBot matcher 与事件处理
+    │   ├── config.py     #   配置读取
+    │   ├── gate.py       #   触发条件判断
+    │   ├── store.py      #   会话历史存储（独立 SQLite）
+    │   └── llm.py        #   OpenAI-compatible 调用与回复生成
     ├── pi.py             # 调用 pi 命令行 AI agent（完整 agent + 白名单鉴权，默认关闭）
     └── db/                 # 数据库抽象层（sqlite / noco 双后端指令）
         ├── __init__.py     #   抽象层：DatabaseBackend 接口 + get_backend() 工厂
