@@ -129,10 +129,17 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
         return False
 
     is_tome = getattr(event, "is_tome", None)
-    if not callable(is_tome) or not is_tome():
-        return False
-
-    at_wake = config.wake_at_enabled and _has_at_bot(event)
+    segments = _segments(event)
+    # 优先使用原始消息段判断 @；只有适配器未保留原始消息段时才回退 is_tome。
+    at_wake = config.wake_at_enabled and (
+        _has_at_bot(event)
+        or (
+            not segments
+            and callable(is_tome)
+            and bool(is_tome())
+        )
+    )
+    # 昵称唤醒不依赖适配器的 to_me（部分适配器不会为昵称开头设置 to_me）。
     name_wake = config.wake_name_enabled and _starts_with_nickname(
         event, _configured_nicknames()
     )

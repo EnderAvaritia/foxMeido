@@ -78,6 +78,14 @@ def _enabled_config(tmp_path, **overrides):
         max_tokens=int(values.get("CHAT_MAX_TOKENS", 1024)),
         allow_groups=chat_config.parse_group_ids(values.get("CHAT_ALLOW_GROUPS", "")),
         db_path=values["CHAT_DB_PATH"],
+        max_input=int(values.get("CHAT_MAX_INPUT", 2000)),
+        user_cooldown_seconds=float(values.get("CHAT_USER_COOLDOWN_SECONDS", 5)),
+        max_concurrent=int(values.get("CHAT_MAX_CONCURRENT", 8)),
+        max_tool_rounds=int(values.get("CHAT_MAX_TOOL_ROUNDS", 2)),
+        max_tool_calls=int(values.get("CHAT_MAX_TOOL_CALLS", 4)),
+        tool_timeout_seconds=float(values.get("CHAT_TOOL_TIMEOUT_SECONDS", 30)),
+        steam_tools_enabled=values.get("CHAT_STEAM_TOOLS_ENABLED", "true").lower()
+        in ("true", "1", "yes"),
     )
 
 
@@ -158,7 +166,9 @@ def test_eligible_requires_enabled_group_at_and_text(tmp_path):
     assert gate.eligible_for_chat(_event(), missing_key) is True
     assert missing_key.ready is False
 
-    assert gate.eligible_for_chat(_event(to_me=False), config) is False
+    assert gate.eligible_for_chat(_event(to_me=False, at_bot=False), config) is False
+    # 原始消息段明确 @机器人 时，不再依赖适配器的 to_me 标记
+    assert gate.eligible_for_chat(_event(to_me=False, at_bot=True), config) is True
     assert gate.eligible_for_chat(_event(group_id=None), config) is False
     assert gate.eligible_for_chat(_event(text="   "), config) is False
 
@@ -203,6 +213,44 @@ def test_name_wake_requires_switch_and_nickname(monkeypatch, tmp_path):
 
     other_name = _event(text="这个游戏多少钱", nickname_prefix="别人")
     assert gate.eligible_for_chat(other_name, name_only) is False
+
+
+def test_name_wake_does_not_require_is_tome(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate, "_configured_nicknames", lambda: {"小狐"})
+    event = _event(
+        text="这个游戏多少钱", nickname_prefix="小狐", to_me=False
+    )
+    delattr(event, "is_tome")
+    config = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_NAME_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, config) is True
+
+
+def test_config_parses_hardening_values(monkeypatch, tmp_path):
+    _patch_env(
+        monkeypatch,
+        {
+            "CHAT_DB_PATH": str(tmp_path / "chat.db"),
+            "CHAT_MAX_INPUT": "500",
+            "CHAT_USER_COOLDOWN_SECONDS": "2.5",
+            "CHAT_MAX_CONCURRENT": "3",
+            "CHAT_MAX_TOOL_ROUNDS": "1",
+            "CHAT_MAX_TOOL_CALLS": "2",
+            "CHAT_TOOL_TIMEOUT_SECONDS": "12",
+            "CHAT_STEAM_TOOLS_ENABLED": "false",
+        },
+    )
+    config = chat_config.get_chat_config()
+    assert config.max_input == 500
+    assert config.user_cooldown_seconds == 2.5
+    assert config.max_concurrent == 3
+    assert config.max_tool_rounds == 1
+    assert config.max_tool_calls == 2
+    assert config.tool_timeout_seconds == 12.0
+    assert config.steam_tools_enabled is False
 
 
 def test_milky_mention_wakes_when_at_enabled(tmp_path):
@@ -510,3 +558,87 @@ def test_call_llm_raises_on_malformed_response(monkeypatch, tmp_path):
 def test_extract_content_handles_list_parts():
     assert llm.extract_content({"content": [{"text": "a"}, {"text": "b"}]}) == "ab"
     assert llm.extract_content({}) == ""
+
+
+def test_generate_reply_survives_history_write_failure(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: None)
+
+    async def fake_call_llm(_config, _messages, tools=None):
+        return {"role": "assistant", "content": "仍然要回复"}
+
+    def broken_append(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(llm, "call_llm", fake_call_llm)
+    monkeypatch.setattr(llm, "append_history", broken_append)
+
+    result = asyncio.run(llm.generate_reply(config, "group-1", "alice", "hi"))
+    assert result.text == "仍然要回复"
+
+
+def test_generate_reply_caps_tool_calls_per_round(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path, CHAT_MAX_TOOL_CALLS="1")
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: object())
+    calls = {"llm": 0, "tool": 0}
+
+    async def fake_call_llm(_config, messages, tools=None):
+        calls["llm"] += 1
+        if calls["llm"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": f"call_{i}",
+                        "type": "function",
+                        "function": {"name": "generate_image", "arguments": "{}"},
+                    }
+                    for i in range(3)
+                ],
+            }
+        return {"role": "assistant", "content": "完成"}
+
+    async def fake_execute_tool(name, arguments, user_key):
+        calls["tool"] += 1
+        return "ok", None
+
+    monkeypatch.setattr(llm, "call_llm", fake_call_llm)
+    monkeypatch.setattr(llm, "_execute_tool", fake_execute_tool)
+
+    result = asyncio.run(llm.generate_reply(config, "group-1", "alice", "画图"))
+    assert result.text == "完成"
+    assert calls["tool"] == 1
+
+
+def test_generate_reply_does_not_execute_tools_on_last_round(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path, CHAT_MAX_TOOL_ROUNDS="0")
+    monkeypatch.setattr(llm, "_load_paint_config", lambda: object())
+    executed = []
+    seen_tools = []
+
+    async def fake_call_llm(_config, _messages, tools=None):
+        seen_tools.append(tools)
+        return {
+            "role": "assistant",
+            "content": "直接回答",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "generate_image", "arguments": "{}"},
+                }
+            ],
+        }
+
+    async def fake_execute_tool(*_args):
+        executed.append(True)
+        return "ok", None
+
+    monkeypatch.setattr(llm, "call_llm", fake_call_llm)
+    monkeypatch.setattr(llm, "_execute_tool", fake_execute_tool)
+
+    result = asyncio.run(llm.generate_reply(config, "group-1", "alice", "hi"))
+    assert result.text == "直接回答"
+    assert executed == []
+    assert seen_tools == [None]

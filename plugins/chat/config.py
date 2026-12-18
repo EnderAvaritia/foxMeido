@@ -13,6 +13,13 @@ config.py - AI 对话配置
     CHAT_TIMEOUT          单次请求超时秒数（默认 60）
     CHAT_MAX_OUTPUT       回复最大字符数（默认 2000，<=0 不截断）
     CHAT_MAX_TOKENS       单次回复最大 token 数（默认 1024）
+    CHAT_MAX_INPUT        单条问题最大字符数（默认 2000）
+    CHAT_USER_COOLDOWN_SECONDS 同一用户两次对话最小间隔秒数（默认 5，0 不限制）
+    CHAT_MAX_CONCURRENT   全局最大并发对话数（默认 8）
+    CHAT_MAX_TOOL_ROUNDS  工具调用轮次上限（默认 2）
+    CHAT_MAX_TOOL_CALLS   单轮最多执行的工具调用数（默认 4）
+    CHAT_TOOL_TIMEOUT_SECONDS 单个工具调用超时秒数（默认 30）
+    CHAT_STEAM_TOOLS_ENABLED 是否向模型暴露 Steam 只读工具（默认 true）
     CHAT_ALLOW_GROUPS     允许的群号，逗号分隔（留空 = 所有群）
     CHAT_DB_PATH          对话历史 SQLite 路径（默认 data/db/chat.db）
 """
@@ -55,6 +62,13 @@ class ChatConfig:
     max_tokens: int
     allow_groups: frozenset[int]
     db_path: str
+    max_input: int = 2000
+    user_cooldown_seconds: float = 5.0
+    max_concurrent: int = 8
+    max_tool_rounds: int = 2
+    max_tool_calls: int = 4
+    tool_timeout_seconds: float = 30.0
+    steam_tools_enabled: bool = True
 
     @property
     def ready(self) -> bool:
@@ -114,4 +128,21 @@ def get_chat_config() -> ChatConfig:
         max_tokens=_int_env("CHAT_MAX_TOKENS", 1024, minimum=1, maximum=65536),
         allow_groups=parse_group_ids(_read_dotenv("CHAT_ALLOW_GROUPS")),
         db_path=db_path,
+        max_input=_int_env("CHAT_MAX_INPUT", 2000, minimum=1, maximum=20000),
+        user_cooldown_seconds=_float_env(
+            "CHAT_USER_COOLDOWN_SECONDS", 5.0, minimum=0.0, maximum=86400.0
+        ),
+        max_concurrent=_int_env(
+            "CHAT_MAX_CONCURRENT", 8, minimum=1, maximum=100
+        ),
+        max_tool_rounds=_int_env(
+            "CHAT_MAX_TOOL_ROUNDS", 2, minimum=0, maximum=5
+        ),
+        max_tool_calls=_int_env(
+            "CHAT_MAX_TOOL_CALLS", 4, minimum=1, maximum=20
+        ),
+        tool_timeout_seconds=_float_env(
+            "CHAT_TOOL_TIMEOUT_SECONDS", 30.0, minimum=1.0, maximum=300.0
+        ),
+        steam_tools_enabled=_env_bool("CHAT_STEAM_TOOLS_ENABLED", "true"),
     )

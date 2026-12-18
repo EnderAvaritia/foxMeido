@@ -12,6 +12,8 @@ chat - 群聊 @ 兜底 AI 对话
 模块结构：
     config.py  配置读取
     gate.py    触发条件判断
+    limits.py  冷却 / 会话锁 / 并发限制
+    tools.py   工具注册表
     store.py   会话历史存储（独立 SQLite）
     llm.py     OpenAI-compatible 调用与回复生成
     __init__.py NoneBot matcher 与事件处理
@@ -19,8 +21,7 @@ chat - 群聊 @ 兜底 AI 对话
 
 from __future__ import annotations
 
-import asyncio
-import threading
+import math
 
 from nonebot import on_message
 from nonebot.adapters import Event
@@ -30,26 +31,17 @@ from plugins.protocol import image, receive, send, text
 
 from .config import get_chat_config
 from .gate import clean_question, eligible_for_chat
+from .limits import CooldownLimiter, LoopSemaphorePool, SessionLockPool
 from .llm import generate_reply
 
-# 同一会话（群）串行处理，避免并发请求打乱上下文
-_chat_locks: dict[str, asyncio.Lock] = {}
-_chat_locks_guard = threading.Lock()
+_chat_cooldowns = CooldownLimiter()
+_chat_session_locks = SessionLockPool()
+_chat_semaphores = LoopSemaphorePool()
 _warned_not_ready = False
 
 
-def _get_lock(key: str) -> asyncio.Lock:
-    """按会话维度取得 asyncio.Lock（惰性创建）。"""
-    with _chat_locks_guard:
-        lock = _chat_locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            _chat_locks[key] = lock
-        return lock
-
-
 async def _chat_rule(event: Event) -> bool:
-    """仅当功能开启且为群聊 @机器人 消息时匹配。"""
+    """仅当功能开启且为群聊唤醒消息时匹配。"""
     return eligible_for_chat(event, get_chat_config())
 
 
@@ -75,18 +67,39 @@ async def handle_chat(event: Event) -> None:
             logger.warning("CHAT_ENABLED=true 但 AI 对话配置不完整，已跳过")
         return
 
+    if len(question) > config.max_input:
+        await send(
+            f"问题太长，请控制在 {config.max_input} 个字符以内。",
+            matcher=chat_fallback,
+            finish=True,
+        )
+        return
+
+    remaining = _chat_cooldowns.check(
+        str(received.user_id), config.user_cooldown_seconds
+    )
+    if remaining > 0:
+        await send(
+            f"⏳ 发言太快，请 {math.ceil(remaining)} 秒后再试。",
+            matcher=chat_fallback,
+            finish=True,
+        )
+        return
+
     session = f"group-{received.group_id}"
     reply_text = "❌ AI 回复失败，请稍后重试。"
     images: list[bytes] = []
     try:
-        async with _get_lock(session):
-            result = await generate_reply(
-                config,
-                session,
-                received.nickname,
-                question,
-                user_key=str(received.user_id),
-            )
+        semaphore = _chat_semaphores.get(config.max_concurrent)
+        async with semaphore:
+            async with _chat_session_locks.hold(session):
+                result = await generate_reply(
+                    config,
+                    session,
+                    received.nickname,
+                    question,
+                    user_key=str(received.user_id),
+                )
         reply_text = result.text
         images = result.images
     except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
