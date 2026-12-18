@@ -4,8 +4,8 @@ update.py - 自动拉取仓库更新插件
 定时或手动执行 git pull，检测到新提交后自动重启机器人以加载新代码。
 
 命令：
-  update              — 手动触发 git pull
-  update force        — 强制拉取（丢弃本地未提交更改）
+  update              — 手动触发更新（纯镜像：丢弃本地改动，对齐远端）
+  update safe         — 保留本地更改：有未提交改动时拒绝更新（旧默认行为）
 
 配置（.env）：
   GIT_AUTO_PULL_ENABLED=false          # 是否启用自动检查（默认 false）
@@ -207,61 +207,75 @@ def countBehind(remote: str, branch: str) -> int:
 
 
 def hasLocalChanges() -> bool:
-    """检查是否有未提交的本地更改。"""
+    """检查是否有未提交的已跟踪文件改动。
+
+    忽略未跟踪文件（`??`）：`git reset --hard` 不会动它们，纯镜像也只关心
+    被跟踪的源码，未跟踪文件不应触发「脏」判定或阻塞更新。
+    """
     stdout, _, rc = _git("status", "--porcelain")
-    if rc == 0 and stdout:
-        return True
+    if rc != 0:
+        return False
+    for line in stdout.splitlines():
+        if line and not line.startswith("??"):
+            return True
     return False
 
 
-def gitPull(remote: str, branch: str, force: bool = False) -> tuple[bool, str]:
+def gitPull(remote: str, branch: str, force: bool = True) -> tuple[bool, str]:
     """
-    执行 git pull。
+    执行一次「纯镜像」更新：fetch 后把工作区直接对齐到远端 ref。
+
+    设计取向：服务器只作为远端的镜像运行，配置走 `.env`（已 gitignore），
+    不在服务器上保留本地源码改动。落后远程时用 `git reset --hard <ref>`
+    丢弃本地改动并与远端提交精确对齐；若已是最新则不 reset、不重启。
 
     Args:
         remote: 远程仓库名或 URL。
         branch: 目标分支。
-        force: 是否强制拉取（丢弃本地更改）。
+        force: 默认 True，丢弃本地改动对齐远端；False 为 safe 模式，
+            存在未提交改动时不更新（旧行为）。
 
     Returns:
         (是否有更新, 消息字符串)
     """
-    # 如有本地更改且非 force 模式，放弃
-    if hasLocalChanges() and not force:
+    old_head = getCurrentHead()
+    dirty = hasLocalChanges()
+
+    # safe 模式：绝不触碰有未提交改动的工作区
+    if dirty and not force:
         return (
             False,
-            "存在未提交的本地更改，请先 commit/stash 或使用「update force」强制拉取",
+            "存在未提交的本地更改（safe 模式）。请先 commit/stash，"
+            "或直接发送「update」以丢弃本地改动对齐远端",
         )
 
     # fetch
     if not gitFetch(remote, branch):
         return False, "git fetch 失败，请检查网络连接"
 
-    # 检查落后 commit 数
     behind = countBehind(remote, branch)
+    # 没有新提交就什么都不做（不 reset、不重启），避免「无新提交却重载」
     if behind == 0:
         return False, "已经是最新"
 
     ref = _fetchRef(remote, branch)
 
-    # force 模式下先 reset
-    if force:
-        _git("reset", "--hard", ref)
-    else:
-        stdout, stderr, rc = _git("pull", remote, branch)
-        if rc != 0:
-            return False, f"git pull 失败: {stderr}"
+    # 纯镜像：丢弃本地改动，工作区与 HEAD 精确对齐到远端 ref
+    _, stderr, rc = _git("reset", "--hard", ref)
+    if rc != 0:
+        return False, f"git reset 失败: {stderr}"
 
-    # 拉取后获取新 commit 的简短信息
-    log_stdout, _, _ = _git(
-        "log", f"HEAD~{behind}..HEAD", "--oneline", "--no-decorate",
-    )
+    # 用 old_head..HEAD 统计本次新增提交
+    log_range = f"{old_head}..HEAD" if old_head else f"HEAD~{behind}..HEAD"
+    log_stdout, _, _ = _git("log", log_range, "--oneline", "--no-decorate")
     commits = log_stdout.splitlines() if log_stdout else []
+
     commit_lines = "\n".join(f"  • {c}" for c in commits[:10])
     if len(commits) > 10:
         commit_lines += f"\n  ... 及其他 {len(commits) - 10} 个提交"
-
-    msg = f"成功拉取 {behind} 个新提交（{branch} 分支）\n{commit_lines}"
+    msg = f"成功拉取 {behind} 个新提交（{branch} 分支）"
+    if commit_lines:
+        msg += f"\n{commit_lines}"
     return True, msg
 
 
@@ -542,9 +556,12 @@ async def sendNotification(message: str) -> None:
 
 
 # ── 核心检查逻辑 ──────────────────────────────────────────────────
-async def runPull(force: bool = False) -> tuple[bool, str]:
+async def runPull(force: bool = True) -> tuple[bool, str]:
     """
     执行一次完整的 pull 检查流程。
+
+    force 默认 True：纯镜像更新，丢弃本地改动把工作区对齐到远端，
+    避免因未提交改动一直卡在「存在未提交更改」。
 
     Returns:
         (是否有更新, 给用户的消息文本)。调用方负责在消息发送完成后触发重启。
@@ -566,10 +583,12 @@ async def handleUpdate(bot, event):
     """手动触发 git pull 并重启。"""
     cleanup = await reaction_cleanup(bot, event)
 
-    # 解析参数
+    # 解析参数：默认 force（部署环境常有未提交改动，强制同步远程）。
+    # `update safe` 回退到「有未提交改动则拒绝」的旧行为。
     raw_msg = receive(event).text
     args = raw_msg.strip().split()
-    force = len(args) > 1 and args[1] == "force"
+    mode = args[1].lower() if len(args) > 1 else ""
+    force = mode != "safe"
 
     try:
         old_head = getCurrentHead()

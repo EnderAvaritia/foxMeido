@@ -464,8 +464,8 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `queryWishlist <游戏ID>` | `queryWish` `qwish` | `plugins/queryWishlist.py` | 查询愿望单记录 |
 | `calendar` | `cale` `愿望单` `冤枉单` `任务` | `plugins/calendar.py` | Steam 个人日历截图 |
 | `finder <url>` | — | `plugins/finder.py` | 通用页面截图 |
-| `update` / `pull` | — | `plugins/update.py` | 手动触发 git pull，检测到更新后自动重启机器人 |
-| `update force` | — | `plugins/update.py` | 强制拉取（丢弃本地未提交更改）后重启 |
+| `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动） |
+| `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
 | `pi <问题>` | — | `plugins/pi.py` | 调用 pi AI agent（完整 agent：可读写文件、执行命令，按群持久记忆，需白名单授权；未启用/未安装时静默忽略） |
 | `help` | — | `plugins/help.py` | 显示帮助 |
