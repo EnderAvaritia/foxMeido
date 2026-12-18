@@ -487,6 +487,42 @@ archive <关键字>
 archive
 ```
 
+### 个人提醒（可选，默认关闭）
+
+开启后可在群聊/私聊中创建个人定时提醒，到期由 APScheduler 投递到创建时的会话。提醒状态保存在独立 SQLite（`data/db/reminders.db`），发送失败最多重试 5 次。
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `REMINDER_ENABLED` | `false` | 是否启用提醒命令和定时投递 |
+| `REMINDER_DB_PATH` | `data/db/reminders.db` | 提醒 SQLite 路径 |
+| `REMINDER_MAX_PER_USER` | `20` | 单用户最多待发送提醒数 |
+| `REMINDER_TICK_SECONDS` | `30` | 到期检查间隔秒数（5-300） |
+
+```text
+remind <时间> <内容>   # 例：remind 10m 喝水 / remind 2026-12-20 09:00 开会
+reminders              # 查看自己的待发送提醒
+unremind <编号>        # 取消自己的提醒
+```
+
+时间格式：相对时间 `30s` / `10m` / `2h` / `1d`（也支持 `秒/分钟/分/小时/天`）；绝对时间 `HH:MM`（当天已过则顺延到明天）或 `YYYY-MM-DD HH:MM`。
+
+### 愿望单降价监控（可选，默认关闭）
+
+读取业务数据库 `wishlist` 表中登记的愿望单游戏，定时调用 Steam 价格接口检查；折扣变大或同折扣下现价更低时向配置的群/用户推送。同一轮促销不会重复推送，折扣结束后会重置状态，下次再打折可重新提醒。状态保存在独立 SQLite（`data/db/wish_watch.db`）。查询区域使用 `STEAM_CC`（未设置时默认 `cn`）。
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `WISHLIST_WATCH_ENABLED` | `false` | 是否启用愿望单降价监控 |
+| `WISHLIST_WATCH_DB_PATH` | `data/db/wish_watch.db` | 监控状态 SQLite 路径 |
+| `WISHLIST_WATCH_INTERVAL_MINUTES` | `120` | 轮询间隔分钟数（5-1440） |
+| `WISHLIST_WATCH_MIN_DISCOUNT` | `0` | 最低折扣百分比（0 表示任何正折扣都推送） |
+| `WISHLIST_WATCH_NOTIFY_GROUP` | — | 推送目标群号，逗号分隔 |
+| `WISHLIST_WATCH_NOTIFY_USER` | — | 推送目标 QQ 号，逗号分隔 |
+
+```text
+wishwatch              # 手动执行一次检查并推送到配置目标
+```
+
 ### pi 调用（可选，默认关闭）
 
 在 QQ 里调用 [pi](https://github.com/earendil-works/pi) 命令行 AI agent。`pi` 以**完整 agent**模式运行（可读写文件、执行 shell 命令），在**服务器当前工作目录**下工作。
@@ -555,6 +591,10 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `finder <url>` | — | `plugins/finder.py` | 通用页面截图 |
 | `prase <文本/链接>` | — | `plugins/prase.py` | 从文本中提取 Steam AppID（辅助调试） |
 | `archive [关键字]` | `消息归档` `搜索记录` | `plugins/message_archive/` | 搜索当前会话归档消息；不带关键字显示最近消息（默认关闭） |
+| `remind <时间> <内容>` | `提醒` `reminder` | `plugins/reminders.py` | 创建个人定时提醒（默认关闭，需 `REMINDER_ENABLED=true`） |
+| `reminders` | `我的提醒` `提醒列表` | `plugins/reminders.py` | 查看自己的待发送提醒 |
+| `unremind <编号>` | `取消提醒` `删除提醒` | `plugins/reminders.py` | 取消自己的提醒 |
+| `wishwatch` | `愿望单降价` `降价监控` | `plugins/wish_watch.py` | 手动检查愿望单降价并推送（默认关闭） |
 | `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动） |
 | `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
@@ -644,6 +684,8 @@ foxMeido/
     │   ├── __init__.py   #   paint 命令入口
     │   ├── config.py     #   配置读取
     │   └── service.py    #   Images API 调用与冷却限制
+    ├── reminders.py      # 个人定时提醒（默认关闭，remind / reminders / unremind）
+    ├── wish_watch.py     # 愿望单降价监控（默认关闭，wishwatch）
     ├── message_archive/  # 消息归档 + FTS5 搜索（默认关闭，archive 命令）
     │   ├── __init__.py   #   归档 matcher 与 archive 命令
     │   └── store.py      #   SQLite / FTS5 存储与 LIKE 回退
