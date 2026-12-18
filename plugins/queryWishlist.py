@@ -1,21 +1,30 @@
+"""queryWishlist.py - 查询 wishlist 表中的许愿记录。"""
+
+from __future__ import annotations
+
+import asyncio
+
 from nonebot import on_command
 from nonebot.adapters import Message
 from nonebot.params import CommandArg
-from nonebot.adapters.onebot.v11 import Bot, MessageEvent, MessageSegment
-
-import re
 
 from plugins.db import get_backend
-from plugins.steam_utils import extract_steam_id
 from plugins.message_reaction import reaction_cleanup
+from plugins.protocol import send
+from plugins.steam_utils import extract_steam_id
 
 backend = get_backend()
 
-queryWishlist = on_command("queryWishlist", aliases={"queryWishlist","queryWish","qwish"}, priority=10, block=True)
+queryWishlist = on_command(
+    "queryWishlist",
+    aliases={"queryWish", "qwish"},
+    priority=10,
+    block=True,
+)
 
 
 def format_wishlist_response(data: dict) -> str:
-    """格式化wishlist查询结果"""
+    """格式化 wishlist 查询结果。"""
     if "error" in data:
         return f"查询失败: {data['error']}"
     if "list" not in data or not data["list"]:
@@ -34,16 +43,26 @@ def format_wishlist_response(data: dict) -> str:
 
 
 @queryWishlist.handle()
-async def handle_function(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
+async def handle_function(bot, event, args: Message = CommandArg()):
     cleanup = await reaction_cleanup(bot, event)
-    input_text = args.extract_plain_text().strip()
-    if not input_text:
-        if cleanup: await cleanup()
-        await queryWishlist.finish("请输入游戏ID，格式: queryWishlist [gameId]")
+    try:
+        input_text = args.extract_plain_text().strip()
+        if not input_text:
+            await send(
+                "请输入游戏ID，格式: queryWishlist [gameId]",
+                matcher=queryWishlist,
+                finish=True,
+            )
+            return
 
-    game_id = extract_steam_id(input_text) or input_text
-
-    records_data = backend.get_records("wishlist", [("gameId", "eq", game_id)], sort="submitTime")
-    output = format_wishlist_response(records_data)
-    if cleanup: await cleanup()
-    await queryWishlist.finish(output)
+        game_id = extract_steam_id(input_text) or input_text
+        records_data = await asyncio.to_thread(
+            backend.get_records,
+            "wishlist",
+            [("gameId", "eq", game_id)],
+            sort="submitTime",
+        )
+        await send(format_wishlist_response(records_data), matcher=queryWishlist, finish=True)
+    finally:
+        if cleanup:
+            await cleanup()

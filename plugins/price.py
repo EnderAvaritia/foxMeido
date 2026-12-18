@@ -14,6 +14,7 @@ price.py - 多区域价格比价命令
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from typing import Any
 
@@ -44,9 +45,11 @@ REGION_LABELS: dict[str, str] = {
     "cz": "捷克", "at": "奥地利", "be": "比利时", "pt": "葡萄牙",
 }
 
-# 内存缓存：{appid: (时间戳, 结果 dict)}，TTL 15 分钟
+# 内存缓存：{appid: (时间戳, 结果 dict)}，TTL 15 分钟，最多 256 条
 _CACHE_TTL = 15 * 60
+_CACHE_MAX_ENTRIES = 256
 _cache: dict[int, tuple[float, dict[str, Any]]] = {}
+_cache_lock = threading.Lock()
 
 
 def _region_display(cc: str) -> str:
@@ -89,17 +92,33 @@ async def handle_function(bot, event, args: Message = CommandArg()):
 
 
 def _query_with_cache(appid: int) -> dict[str, Any] | None:
-    """带内存 TTL 缓存地查询多区价格。"""
+    """带内存 TTL 缓存地查询多区价格（有界、线程安全）。"""
     now = time.time()
-    cached = _cache.get(appid)
-    if cached and now - cached[0] < _CACHE_TTL:
-        return cached[1]
+    with _cache_lock:
+        cached = _cache.get(appid)
+        if cached and now - cached[0] < _CACHE_TTL:
+            return cached[1]
+        if cached and now - cached[0] >= _CACHE_TTL:
+            _cache.pop(appid, None)
     try:
         result = get_multi_region_prices(appid, PRICE_REGIONS)
     except Exception:
         result = None
     if result and result.get("rows"):
-        _cache[appid] = (now, result)
+        with _cache_lock:
+            _cache.pop(appid, None)
+            _cache[appid] = (now, result)
+            # 清理过期项；仍超限时淘汰最早插入的条目
+            expired = [
+                key
+                for key, (ts, _) in _cache.items()
+                if now - ts >= _CACHE_TTL
+            ]
+            for key in expired:
+                _cache.pop(key, None)
+            while len(_cache) > _CACHE_MAX_ENTRIES:
+                oldest = next(iter(_cache))
+                _cache.pop(oldest, None)
     return result
 
 
