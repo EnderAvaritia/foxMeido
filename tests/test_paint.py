@@ -38,6 +38,7 @@ def _config(**overrides):
         timeout=float(values["PAINT_TIMEOUT"]),
         cooldown_seconds=float(values["PAINT_COOLDOWN_SECONDS"]),
         max_prompt_length=int(values["PAINT_MAX_PROMPT_LENGTH"]),
+        max_image_bytes=int(values.get("PAINT_MAX_IMAGE_BYTES", 10 * 1024 * 1024)),
     )
 
 
@@ -204,6 +205,10 @@ def test_generate_image_url_response_and_custom_size(monkeypatch):
             captured["get_url"] = url
             return FakeResponse(content=b"URLIMG")
 
+    async def _public(_url):
+        return True
+
+    monkeypatch.setattr(paint_service, "is_safe_public_url_async", _public)
     monkeypatch.setattr(paint_service.httpx, "AsyncClient", FakeClient)
     data = asyncio.run(
         paint_service.generate_image(config, "a dog", size="1024X1792")
@@ -239,6 +244,166 @@ def test_generate_image_errors(monkeypatch):
     monkeypatch.setattr(paint_service.httpx, "AsyncClient", FakeClient)
     with pytest.raises(paint_service.PaintError, match="500"):
         asyncio.run(paint_service.generate_image(config, "cat"))
+
+
+def test_rate_limiter_blocks_concurrent_request():
+    limiter = paint_service.PaintRateLimiter()
+    assert limiter.acquire("u1", 10.0, now=100.0) == 0.0
+    assert limiter.acquire("u1", 10.0, now=101.0) == -1.0
+    limiter.release("u1")
+    assert limiter.acquire("u1", 10.0, now=102.0) == pytest.approx(8.0)
+    assert limiter.acquire("u2", 10.0, now=102.0) == 0.0
+
+
+def test_generate_image_rejects_private_and_redirect_urls(monkeypatch):
+    config = _config()
+
+    class FakeResponse:
+        def __init__(self, status_code=200, payload=None, content=b"", headers=None):
+            self.status_code = status_code
+            self._payload = payload
+            self.content = content
+            self.headers = headers or {}
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse(
+                payload={"data": [{"url": "http://127.0.0.1/a.png"}]}
+            )
+
+    monkeypatch.setattr(paint_service.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(paint_service.PaintError, match="不合法"):
+        asyncio.run(paint_service.generate_image(config, "cat"))
+
+    class RedirectClient(FakeClient):
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse(
+                payload={"data": [{"url": "https://cdn.example.com/a.png"}]}
+            )
+
+        async def get(self, url):
+            return FakeResponse(status_code=302)
+
+    async def _public(_url):
+        return True
+
+    monkeypatch.setattr(paint_service, "is_safe_public_url_async", _public)
+    monkeypatch.setattr(paint_service.httpx, "AsyncClient", RedirectClient)
+    with pytest.raises(paint_service.PaintError, match="重定向"):
+        asyncio.run(paint_service.generate_image(config, "cat"))
+
+
+def test_generate_image_rejects_non_image_content_type(monkeypatch):
+    config = _config()
+
+    class FakeResponse:
+        def __init__(self, status_code=200, payload=None, content=b"", headers=None):
+            self.status_code = status_code
+            self._payload = payload
+            self.content = content
+            self.headers = headers or {}
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse(
+                payload={"data": [{"url": "https://cdn.example.com/a.png"}]}
+            )
+
+        async def get(self, url):
+            return FakeResponse(
+                content=b"<html>",
+                headers={"content-type": "text/html"},
+            )
+
+    async def _public(_url):
+        return True
+
+    monkeypatch.setattr(paint_service, "is_safe_public_url_async", _public)
+    monkeypatch.setattr(paint_service.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(paint_service.PaintError, match="不是图片"):
+        asyncio.run(paint_service.generate_image(config, "cat"))
+
+
+def test_generate_image_rejects_oversized_b64(monkeypatch):
+    config = _config(PAINT_MAX_IMAGE_BYTES="4")
+    raw = base64.b64encode(b"1234567890").decode()
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"data": [{"b64_json": raw}]}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse()
+
+    monkeypatch.setattr(paint_service.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(paint_service.PaintError, match="过大"):
+        asyncio.run(paint_service.generate_image(config, "cat"))
+
+
+def test_generate_image_error_does_not_leak_upstream_body(monkeypatch):
+    config = _config()
+
+    class FakeResponse:
+        status_code = 500
+        text = "SECRET upstream body"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse()
+
+    monkeypatch.setattr(paint_service.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(paint_service.PaintError) as exc_info:
+        asyncio.run(paint_service.generate_image(config, "cat"))
+    assert "500" in str(exc_info.value)
+    assert "SECRET" not in str(exc_info.value)
 
 
 def test_generate_image_missing_data_raises(monkeypatch):
