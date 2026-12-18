@@ -6,7 +6,12 @@ from nonebot import on_startswith
 from plugins.playwright_utils import take_app_screenshot
 from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import SendError, image, plaintext, plaintext_of, send, text
-from plugins.steam_utils import get_game_info, get_header_image_bytes, get_popular_tags
+from plugins.steam_utils import (
+    get_game_info,
+    get_header_image_bytes,
+    get_popular_tags,
+    normalize_appid_text,
+)
 
 
 steamGoods = on_startswith(("https://store.steampowered.com/app/"), ignorecase=False, priority=20, block=True)
@@ -17,7 +22,8 @@ async def handle_function(bot, event):
     cleanup = await reaction_cleanup(bot, event)
     try:
         goodIds = plaintext(event)
-        goodIds = goodIds.split()
+        # 复制的一列 appid 常带 \x01/\x02 等不可见分隔符，先归一化为空白
+        goodIds = normalize_appid_text(goodIds).split()
         for goodId in goodIds:
             if not (goodId.startswith("https://store.steampowered.com/app/") or goodId.isdigit()):
                 continue
