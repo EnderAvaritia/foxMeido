@@ -176,7 +176,7 @@ def log_error(source: str, message: str, exc_info: bool = True) -> None:
     """
     一般错误日志。
 
-    写入 ``logs/error_<时间戳>.log``，同时打印到控制台。
+    写入 ``log/error_<时间戳>.log``，同时打印到控制台。
     适用于网络超时、API 拒绝等可恢复的异常场景。
 
     Args:
@@ -207,7 +207,7 @@ def log_crash(
     """
     崩溃级错误日志。
 
-    写入 ``logs/crash_<时间戳>.log``，同时打印到控制台。
+    写入 ``log/crash_<时间戳>.log``，同时打印到控制台。
     如已配置 CRASH_NTFY_SERVER / CRASH_NTFY_TOPIC，还会推送 ntfy 通知。
     适用于数据库写入失败、关键功能不可用等需要额外上下文的场景。
 

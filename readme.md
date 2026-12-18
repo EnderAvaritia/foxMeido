@@ -40,7 +40,7 @@ nb run
 | `ONEBOT_API_ROOTS` | NapCat HTTP API 地址，格式 `{"bot_qq": "http://ip:port/"}` |
 | `HOST` | 监听地址，默认 `127.0.0.1` |
 | `PORT` | 监听端口 |
-| `COMMAND_START` | 指令前缀，默认 `[""]`（无前缀） |
+| `COMMAND_START` | 指令前缀，`.env.example` 默认 `["#"]`（需用 `#price ...`）；设为 `[""]` 可关闭前缀（直接发 `price ...`） |
 | `NICKNAME` | 机器人昵称，JSON 数组（如 `["小狐","foxmeido"]`），用于 AI 对话的昵称唤醒 |
 
 `.env` 示例：
@@ -51,7 +51,8 @@ ONEBOT_API_ROOTS={"2326291391": "http://127.0.0.1:26657/"}
 ONEBOT_WS_URLS=["ws://192.168.10.14:26657"]
 HOST=127.0.0.1
 PORT=26657
-COMMAND_START=[""] 
+COMMAND_START=["#"]
+# 不想用指令前缀时改为 COMMAND_START=[""]（直接发 id 3251240）
 ```
 
 ### 多协议（OneBot V11 / Milky）
@@ -206,7 +207,7 @@ PLAYWRIGHT_COOKIE_FILE=data/cookies/steam_playwright.json
 
 **截图失败调试：**
 
-截图遇到超时或页面加载失败时，系统会自动将当前页面可见内容保存为 PNG 快照，存放到 `logs/failed_screenshot_*.png`。文件名包含失败来源和时间戳，可用于排查页面结构变化或网络问题。
+截图遇到超时或页面加载失败时，系统会自动将当前页面可见内容保存为 PNG 快照，存放到 `log/failed_screenshot_*.png`。文件名包含失败来源和时间戳，可用于排查页面结构变化或网络问题。
 
 ### 鉴赏家副本监控（可选）
 
@@ -414,6 +415,7 @@ python scripts/fix_curator_db.py
 - 同一群并发请求串行处理，调用失败时回复统一错误提示
 - **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
 - 若同时启用 AI 生图（`PAINT_ENABLED=true` 且配置完整），对话模型可通过 `generate_image` 工具在回复中直接发图（需要模型支持 function calling）
+- 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
 
 **配置（`.env`）：**
 
@@ -430,6 +432,13 @@ python scripts/fix_curator_db.py
 | `CHAT_TIMEOUT` | `60` | 单次请求超时秒数 |
 | `CHAT_MAX_OUTPUT` | `2000` | 回复最大字符数（`<=0` 不截断） |
 | `CHAT_MAX_TOKENS` | `1024` | 单次回复最大 token 数 |
+| `CHAT_MAX_INPUT` | `2000` | 单条问题最大字符数 |
+| `CHAT_USER_COOLDOWN_SECONDS` | `5` | 同一用户两次对话最小间隔秒数（`0` 不限制） |
+| `CHAT_MAX_CONCURRENT` | `8` | 全局最大并发对话数 |
+| `CHAT_MAX_TOOL_ROUNDS` | `2` | 工具调用轮次上限 |
+| `CHAT_MAX_TOOL_CALLS` | `4` | 单轮最多执行的工具调用数 |
+| `CHAT_TOOL_TIMEOUT_SECONDS` | `30` | 单个工具调用超时秒数 |
+| `CHAT_STEAM_TOOLS_ENABLED` | `true` | 是否向模型提供 Steam 只读工具 |
 | `CHAT_ALLOW_GROUPS` | — | 允许使用的群号，逗号分隔（留空 = 所有群） |
 | `CHAT_DB_PATH` | `data/db/chat.db` | 对话历史 SQLite 路径 |
 
@@ -454,6 +463,7 @@ python scripts/fix_curator_db.py
 | `PAINT_TIMEOUT` | `120` | 单次请求超时秒数 |
 | `PAINT_COOLDOWN_SECONDS` | `10` | 同一用户两次生图最小间隔秒数（`0` 不限制） |
 | `PAINT_MAX_PROMPT_LENGTH` | `1000` | 提示词最大字符数 |
+| `PAINT_MAX_IMAGE_BYTES` | `10485760` | 生成图片最大字节数（默认 10 MiB） |
 
 ### pi 调用（可选，默认关闭）
 
@@ -521,6 +531,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `queryWishlist <游戏ID>` | `queryWish` `qwish` | `plugins/queryWishlist.py` | 查询愿望单记录 |
 | `calendar` | `cale` `愿望单` `冤枉单` `任务` | `plugins/calendar.py` | Steam 个人日历截图 |
 | `finder <url>` | — | `plugins/finder.py` | 通用页面截图 |
+| `prase <文本/链接>` | — | `plugins/prase.py` | 从文本中提取 Steam AppID（辅助调试） |
 | `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动） |
 | `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
@@ -538,7 +549,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 
 ## 错误日志
 
-运行中的异常自动写入 `logs/` 目录，每次错误一个时间戳文件。
+运行中的异常自动写入 `log/` 目录，每次错误一个时间戳文件。
 
 - 文件格式：`error_<时间戳>.log` 或 `crash_<时间戳>.log`
 - 内容：`[时间] [来源] 描述` + 异常堆栈
@@ -563,12 +574,16 @@ foxMeido/
 │   ├── cookies/          #   Playwright cookie 文件
 │   │   └── steam_playwright.json.example  #   cookie 格式模板
 │   └── db/               #   SQLite 数据库文件
-├── logs/                 # 错误日志（自动创建，gitignore）
+├── log/                  # 错误日志与失败截图（自动创建，gitignore）
 └── plugins/
     ├── env_utils.py        # 环境变量读取、代理配置（通用工具）
     ├── config.py           # 全局配置中心（读取 .env：DB/Steam/代理/PRICE_REGIONS）
+    ├── net_utils.py        # 公网 URL / SSRF 校验（DNS 解析）
     ├── protocol/           # 协议中立层（消息 / 身份 / 表情 / 主动推送）
     ├── steam_utils.py      # Steam 通用工具
+    ├── steam_store.py      # Steam 详情消息格式化与发送
+    ├── steam_tools.py      # AI 对话 Steam 只读工具
+    ├── prase.py            # 从文本提取 Steam AppID（辅助指令）
     ├── pending.py        # Steam 鉴赏家副本监控（pending 指令）
     ├── finder.py         # 通用页面截图
     ├── help.py           # 帮助命令
@@ -597,8 +612,10 @@ foxMeido/
     │   ├── __init__.py   #   NoneBot matcher 与事件处理
     │   ├── config.py     #   配置读取
     │   ├── gate.py       #   触发条件判断
+    │   ├── limits.py     #   冷却、会话锁与并发限制
+    │   ├── tools.py      #   工具注册表、校验与超时
     │   ├── store.py      #   会话历史存储（独立 SQLite）
-    │   └── llm.py        #   OpenAI-compatible 调用、生图工具与回复生成
+    │   └── llm.py        #   OpenAI-compatible 调用、生图/Steam 工具与回复生成
     ├── paint/            # AI 生图（默认关闭，paint / 画图 / 绘画 命令 + 对话工具）
     │   ├── __init__.py   #   paint 命令入口
     │   ├── config.py     #   配置读取
