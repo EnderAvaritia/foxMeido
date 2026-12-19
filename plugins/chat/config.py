@@ -8,7 +8,8 @@ config.py - AI 对话配置
     CHAT_API_BASE         OpenAI-compatible API 地址（默认 https://api.openai.com/v1）
     CHAT_API_KEY          API Key（启用时必填）
     CHAT_MODEL            模型名（默认 gpt-4o-mini）
-    CHAT_SYSTEM_PROMPT    系统提示词
+    CHAT_SYSTEM_PROMPT_FILE 从文件加载人设/系统提示词（优先于 CHAT_SYSTEM_PROMPT）
+    CHAT_SYSTEM_PROMPT    系统提示词（未配置文件或文件读取失败时使用）
     CHAT_MAX_HISTORY      携带的历史消息条数（默认 12）
     CHAT_TIMEOUT          单次请求超时秒数（默认 60）
     CHAT_MAX_OUTPUT       回复最大字符数（默认 2000，<=0 不截断）
@@ -47,7 +48,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
+
+from nonebot.log import logger
 
 from plugins.env_utils import _env_bool, _env_float, _env_int, _read_dotenv
 
@@ -298,6 +302,34 @@ def _resolve_profile_fields(
     return base, key, model
 
 
+def _load_system_prompt() -> str:
+    """读取人设/系统提示词；文件优先，失败或为空时回退内联配置。"""
+    fallback = _read_dotenv("CHAT_SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT
+    raw_path = _read_dotenv("CHAT_SYSTEM_PROMPT_FILE").strip()
+    if not raw_path:
+        return fallback
+
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = Path(_PROJECT_ROOT) / path
+    try:
+        content = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError) as exc:
+        logger.warning(
+            "读取 CHAT_SYSTEM_PROMPT_FILE 失败（{}）: {}，回退 CHAT_SYSTEM_PROMPT",
+            path,
+            exc,
+        )
+        return fallback
+    if not content:
+        logger.warning(
+            "CHAT_SYSTEM_PROMPT_FILE 内容为空: {}，回退 CHAT_SYSTEM_PROMPT",
+            path,
+        )
+        return fallback
+    return content
+
+
 def get_chat_config() -> ChatConfig:
     """每次调用时从环境变量 / .env 读取配置。"""
     db_path = _read_dotenv("CHAT_DB_PATH") or os.path.join("data", "db", "chat.db")
@@ -327,7 +359,7 @@ def get_chat_config() -> ChatConfig:
         api_base=api_base,
         api_key=api_key,
         model=model,
-        system_prompt=_read_dotenv("CHAT_SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT,
+        system_prompt=_load_system_prompt(),
         max_history=_int_env("CHAT_MAX_HISTORY", 12, maximum=200),
         timeout=_float_env("CHAT_TIMEOUT", 60.0, minimum=1.0, maximum=600.0),
         max_output=_int_env("CHAT_MAX_OUTPUT", 2000, maximum=20000),

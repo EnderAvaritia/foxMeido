@@ -423,6 +423,7 @@ python scripts/fix_curator_db.py
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）
 - 入站的 Milky `markdown` 消息段会被提取文本，用于引用摘要、对话与消息归档；设置 `CHAT_MARKDOWN_ENABLED=true` 后，AI 的纯文本回复会尝试以 Milky 原生 Markdown 发送，其他协议或发送失败时自动降级为纯文本（含图片回复保持文本+图片）
 - 支持按能力拆分服务商/模型：默认仍使用 `CHAT_*`；可分别配置 `CHAT_VISION_*`（图片理解）和 `CHAT_TOOL_*`（带 Steam/生图工具的对话）。图片与工具同时存在时优先选择同时支持两者的 profile；都不支持时保留图片并关闭工具。覆盖不同 origin 的 `API_BASE` 且未填对应 `API_KEY` 时不会继承 `CHAT_API_KEY`
+- 支持从文件加载人设：设置 `CHAT_SYSTEM_PROMPT_FILE=data/personas/fox.md`（相对项目根目录，也支持绝对路径），文件内容作为系统提示词并优先于 `CHAT_SYSTEM_PROMPT`；每轮请求重新读取，修改文件后下一条消息生效。文件读取失败或内容为空时回退到 `CHAT_SYSTEM_PROMPT`，再回退内置提示词
 
 **配置（`.env`）：**
 
@@ -434,7 +435,8 @@ python scripts/fix_curator_db.py
 | `CHAT_API_BASE` | `https://api.openai.com/v1` | OpenAI-compatible API 地址 |
 | `CHAT_API_KEY` | — | API Key（启用时必填） |
 | `CHAT_MODEL` | `gpt-4o-mini` | 模型名 |
-| `CHAT_SYSTEM_PROMPT` | 内置提示词 | 系统提示词 |
+| `CHAT_SYSTEM_PROMPT_FILE` | — | 从 UTF-8 文件加载人设/系统提示词（相对项目根目录；优先于 `CHAT_SYSTEM_PROMPT`，读取失败或为空时回退） |
+| `CHAT_SYSTEM_PROMPT` | 内置提示词 | 内联系统提示词（未配置文件或文件不可用时使用） |
 | `CHAT_MAX_HISTORY` | `12` | 携带的历史消息条数 |
 | `CHAT_TIMEOUT` | `60` | 单次请求超时秒数 |
 | `CHAT_MAX_OUTPUT` | `2000` | 回复最大字符数（`<=0` 不截断） |
