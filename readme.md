@@ -187,7 +187,7 @@ Playwright 用于 Steam 页面截图（`steamGoods`、`pub` 等命令）。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `PLAYWRIGHT_ENABLED` | `true` | 全局 Playwright 开关。设为 `false` 时**完全不启动任何 Playwright 浏览器**：`steamGoods` 等游戏详情截图改用 Steam Store API 封面回落，`pub` 发行商截图改用 requests 抓取封面，`calendar` 改用 requests 抓取日历文本，`finder` 改用 requests 抓取页面图片；`pending` 鉴赏家监控改用 requests（优先 `CURATOR_COOKIE`，否则由 `CURATOR_COOKIE_FILE` 转换出 Cookie 头） |
+| `PLAYWRIGHT_ENABLED` | `true` | 全局 Playwright 开关。设为 `false` 时**完全不启动任何 Playwright 浏览器**：`steamGoods` 等游戏详情截图改用 Steam Store API 封面回落，`pub` 发行商截图改用 requests 抓取封面，`calendar` 改用 requests 抓取日历文本，`finder` 改用 requests 抓取页面图片；`pending` 鉴赏家监控改用 requests（优先由 `CURATOR_COOKIE_FILE` 转换出 Cookie 头，其次续期旁路文件，最后才用 `CURATOR_COOKIE`） |
 | `PLAYWRIGHT_HEADLESS` | `true` | 无头模式。设为 `false` 可在调试时看到浏览器窗口 |
 | `PLAYWRIGHT_COOKIE_FILE` | — | Playwright 格式的 Cookie 文件路径（JSON），用于登录态截图。参考 `data/cookies/steam_playwright.json.example` |
 
@@ -222,6 +222,7 @@ PLAYWRIGHT_COOKIE_FILE=data/cookies/steam_playwright.json
 | `CURATOR_NOTIFY_GROUP` | — | 每日定时推送的目标群号 |
 | `CURATOR_NOTIFY_USER` | — | 每日定时推送的目标 QQ 号（可选，与 GROUP 可同时设置） |
 | `CURATOR_CHECK_TIME` | `09:00` | 每日定时检查时间，多个用逗号分隔，如 `09:00,15:00,21:00` |
+| `CURATOR_SYNC_REMAIN` | `false` | 把新到游戏同步进 remain 台账（跟随 `DB_BACKEND` 后端；NocoDB 需配置 `NOCO_REMAIN_TABLE`） |
 | `CURATOR_NTFY_TOPIC` | — | ntfy topic，设了则额外推送到手机 |
 | `CURATOR_COOKIE_REFRESH` | `true` | 是否用长期刷新令牌 `steamRefresh_steam` 自动续期鉴赏家会话 |
 | `CURATOR_COOKIE_REFRESH_BEFORE_HOURS` | `12` | 访问令牌剩余不足该小时数时提前续期 |
@@ -237,7 +238,7 @@ CURATOR_COOKIE_FILE=data/cookies/curator_playwright.json
 CURATOR_ID=你的鉴赏家ID
 ```
 
-> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 优先从 `CURATOR_COOKIE_FILE`（Playwright JSON 或 Cookie 头文本）自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`），未配置文件时使用 `CURATOR_COOKIE`。若 Cookie 含 `steamRefresh_steam`，还会自动续期（见下方工作流）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时长期运行（无需启动浏览器）。另外，即使 `PLAYWRIGHT_ENABLED=true`，只要浏览器启动或抓取失败（如未执行 `playwright install chromium`），pending 也会自动回落到 requests。
+> **Playwright 禁用时**：当 `PLAYWRIGHT_ENABLED=false` 时，pending 监控仍可正常工作 —— 改用 requests 抓取，Cookie 按 `CURATOR_COOKIE_FILE` → 续期旁路文件 `data/db/curator_cookie_header.txt` → `CURATOR_COOKIE` 的优先级解析。`CURATOR_COOKIE_FILE`（Playwright JSON 或 Cookie 头文本）会自动转换出 `Cookie` 请求头（支持 Steam 域名：`steampowered.com` / `steamcommunity.com`）。若 Cookie 含 `steamRefresh_steam`，还会自动续期（见下方工作流）。因此只配置 `CURATOR_COOKIE_FILE` 也能在禁用 Playwright 时长期运行（无需启动浏览器）。另外，即使 `PLAYWRIGHT_ENABLED=true`，只要浏览器启动或抓取失败（如未执行 `playwright install chromium`），pending 也会自动回落到 requests。
 
 **服务器无法运行 Playwright（性能不足）：自动续期工作流**
 
@@ -345,7 +346,7 @@ python scripts/fix_curator_db.py
 
 ### 消息表情回复（可选）
 
-收到消息后立即添加 QQ 表情回应（如 ✅），类似 frontier 的 `send_group_message_reaction` 模式。仅 NapCat/OneBot V11 支持，不支持时自动忽略。
+收到消息后立即添加 QQ 表情回应（如 ✅），类似 frontier 的 `send_group_message_reaction` 模式。OneBot V11（NapCat 的 `set_msg_emoji_like` 扩展）和 Milky（`send_group_message_reaction`）均支持，不支持时自动忽略。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -623,7 +624,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 - 发行商链接 → `plugins/pubAuto.py`（如发送 `https://store.steampowered.com/publisher/...`）
 - 群聊 `@机器人` 且未被任何插件响应 → `plugins/chat/`（需 `CHAT_ENABLED=true`，默认关闭）
 
-> 工具/库模块（`config` / `env_utils` / `steam_utils` / `playwright_utils` / `error_logger` / `message_reaction` / `protocol/` / `db/`）不对应任何指令，见下方「项目结构」。
+> 工具/库模块（`config` / `env_utils` / `net_utils` / `steam_utils` / `steam_store` / `steam_publisher` / `steam_tools` / `steam_session_refresh` / `playwright_utils` / `error_logger` / `message_reaction` / `protocol/` / `db/`）不对应任何指令，见下方「项目结构」。
 
 ## 错误日志
 
@@ -645,6 +646,7 @@ foxMeido/
 │   ├── export_cookie_header.py # 从 Playwright cookie 生成 requests 用 Cookie 请求头（可 --refresh 续期）
 │   ├── fix_curator_db.py       # 修复 curator 数据库 first_seen_at 记录
 │   ├── migrate_db.py           # NocoDB ↔ SQLite 双向迁移
+│   ├── steam_curator_views.py  # 刷鉴赏家评测浏览量
 │   ├── steam_store_api.md      # Steam Store API 参考（appdetails / 多区比价用）
 │   ├── steam_reviews.md         # steam_reviews.py 使用说明
 │   └── steam_reviews.py        # 提取 Steam 用户评测中的鉴赏家链接 → [`doc`](scripts/steam_reviews.md)
@@ -660,7 +662,9 @@ foxMeido/
     ├── protocol/           # 协议中立层（消息 / 身份 / 表情 / 主动推送）
     ├── steam_utils.py      # Steam 通用工具
     ├── steam_store.py      # Steam 详情消息格式化与发送
+    ├── steam_publisher.py  # Steam 发行商页面查询共享实现（pub / pubAuto）
     ├── steam_tools.py      # AI 对话 Steam 只读工具
+    ├── steam_session_refresh.py # Steam 会话自动续期（steamRefresh_steam，纯 requests）
     ├── prase.py            # 从文本提取 Steam AppID（辅助指令）
     ├── pending.py        # Steam 鉴赏家副本监控（pending 指令）
     ├── finder.py         # 通用页面截图
@@ -670,6 +674,7 @@ foxMeido/
     ├── idAuto.py         # Steam 链接自动触发查询
     ├── pub.py            # 发行商页面查询（pub 指令）
     ├── pubAuto.py        # 发行商链接自动触发
+    ├── morepic.py        # 发送游戏全部截图缩略图（morepic 指令）
     ├── find.py           # Steam 游戏搜索（find 指令）
     ├── price.py          # 多区域价格比价命令
     ├── playwright_utils.py # 共享 Playwright 工具
