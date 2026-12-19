@@ -78,6 +78,7 @@ async def handle_function(bot, event):
         "  手动检查愿望单降价并推送（愿望单降价 / 降价监控；默认关闭）\n\n"
         "update / pull\n"
         "  手动更新并重启（纯镜像：丢弃本地改动，对齐远端）\n"
+        "  默认仅 SUPERUSERS 或 UPDATE_ALLOW_USERS / UPDATE_ALLOW_GROUPS 允许的用户可用\n"
         "update safe\n"
         "  保留本地更改：有未提交改动时拒绝更新\n\n"
         "ping\n"
