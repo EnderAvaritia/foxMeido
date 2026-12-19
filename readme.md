@@ -346,7 +346,7 @@ python scripts/fix_curator_db.py
 
 ### 消息表情回复（可选）
 
-收到消息后立即添加 QQ 表情回应（如 ✅），类似 frontier 的 `send_group_message_reaction` 模式。OneBot V11（NapCat 的 `set_msg_emoji_like` 扩展）和 Milky（`send_group_message_reaction`）均支持，不支持时自动忽略。
+收到消息后立即添加 QQ 表情回应（如 ✅），类似 frontier 的 `send_group_message_reaction` 模式。OneBot V11（NapCat 的 `set_msg_emoji_like` 扩展）和 Milky（`send_group_message_reaction`）均支持，不支持时自动忽略。命令插件和 AI 对话均接入该机制；AI 对话处理结束（含失败）时，若启用自动撤回会移除表情。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
