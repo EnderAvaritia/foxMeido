@@ -13,6 +13,7 @@ config.py - AI 对话配置
     CHAT_SYSTEM_PROMPT    系统提示词（未配置文件或文件读取失败时使用）
     CHAT_MAX_HISTORY      携带的历史消息条数（默认 12）
     CHAT_TIMEOUT          单次请求超时秒数（默认 60）
+    CHAT_MAX_RETRIES      瞬时失败（5xx/429/连接错误）自动重试次数（默认 2，0 不重试）
     CHAT_MAX_OUTPUT       回复最大字符数（默认 2000，<=0 不截断）
     CHAT_MAX_TOKENS       单次回复最大 token 数（默认 1024）
     CHAT_MAX_INPUT        单条问题最大字符数（默认 2000）
@@ -81,6 +82,7 @@ class LLMProfile:
     max_tokens: int
     supports_vision: bool = False
     supports_tools: bool = False
+    max_retries: int = 2
 
     @property
     def ready(self) -> bool:
@@ -125,6 +127,7 @@ class ChatConfig:
     tool_model: str = ""
     tool_supports_vision: bool = False
     wake_reply_enabled: bool = False
+    max_retries: int = 2
 
     @property
     def ready(self) -> bool:
@@ -142,6 +145,7 @@ class ChatConfig:
             max_tokens=self.max_tokens,
             supports_vision=True,
             supports_tools=True,
+            max_retries=self.max_retries,
         )
 
     @property
@@ -166,6 +170,7 @@ class ChatConfig:
             max_tokens=self.max_tokens,
             supports_vision=True,
             supports_tools=self.vision_supports_tools,
+            max_retries=self.max_retries,
         )
 
     @property
@@ -190,6 +195,7 @@ class ChatConfig:
             max_tokens=self.max_tokens,
             supports_vision=self.tool_supports_vision,
             supports_tools=True,
+            max_retries=self.max_retries,
         )
 
     def select_profile(
@@ -365,6 +371,7 @@ def get_chat_config() -> ChatConfig:
         system_prompt=_load_system_prompt(),
         max_history=_int_env("CHAT_MAX_HISTORY", 12, maximum=200),
         timeout=_float_env("CHAT_TIMEOUT", 60.0, minimum=1.0, maximum=600.0),
+        max_retries=_int_env("CHAT_MAX_RETRIES", 2, minimum=0, maximum=5),
         max_output=_int_env("CHAT_MAX_OUTPUT", 2000, maximum=20000),
         max_tokens=_int_env("CHAT_MAX_TOKENS", 1024, minimum=1, maximum=65536),
         allow_groups=parse_group_ids(_read_dotenv("CHAT_ALLOW_GROUPS")),

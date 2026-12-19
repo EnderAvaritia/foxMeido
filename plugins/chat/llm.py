@@ -27,6 +27,13 @@ from .tools import ToolContext, ToolRegistry, ToolResult
 _DEFAULT_MAX_TOOL_ROUNDS = 2
 _DEFAULT_MAX_TOOL_CALLS = 4
 
+# 瞬时错误自动重试：基础退避秒数（每次重试翻倍）
+_RETRY_BACKOFF_SECONDS = 1.0
+# 可重试的 HTTP 状态码：请求超时/限流/网关及 Cloudflare 5xx（如 522）
+_RETRYABLE_STATUS_CODES = frozenset(
+    {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527}
+)
+
 
 @dataclass
 class ChatResult:
@@ -208,13 +215,53 @@ async def call_llm(
     proxy = get_httpx_proxy()
     if proxy:
         client_kwargs["proxy"] = proxy
+    max_retries = max(0, int(getattr(profile, "max_retries", 0) or 0))
     async with httpx.AsyncClient(**client_kwargs) as client:
-        response = await client.post(url, headers=headers, json=payload)
-        if response.status_code >= 400:
-            detail = response.text[:300]
-            raise RuntimeError(
-                f"LLM[{label}] API 返回 {response.status_code}: {detail}"
+        response = None
+        for attempt in range(max_retries + 1):
+            try:
+                response = await client.post(url, headers=headers, json=payload)
+            except httpx.TimeoutException:
+                # 读超时重试会成倍拉长等待，直接失败
+                raise
+            except httpx.TransportError as exc:
+                if attempt >= max_retries:
+                    raise
+                delay = _RETRY_BACKOFF_SECONDS * (2 ** attempt)
+                logger.warning(
+                    "LLM[{}] 请求异常（第 {}/{} 次），{:.1f}s 后重试: {}: {}",
+                    label,
+                    attempt + 1,
+                    max_retries + 1,
+                    delay,
+                    type(exc).__name__,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+                continue
+            if response.status_code < 400:
+                break
+            if (
+                response.status_code not in _RETRYABLE_STATUS_CODES
+                or attempt >= max_retries
+            ):
+                detail = response.text[:300]
+                raise RuntimeError(
+                    f"LLM[{label}] API 返回 {response.status_code}: {detail}"
+                )
+            delay = _RETRY_BACKOFF_SECONDS * (2 ** attempt)
+            logger.warning(
+                "LLM[{}] API 瞬时错误（第 {}/{} 次），{:.1f}s 后重试: HTTP {}: {}",
+                label,
+                attempt + 1,
+                max_retries + 1,
+                delay,
+                response.status_code,
+                response.text[:200],
             )
+            await asyncio.sleep(delay)
+        if response is None:
+            raise RuntimeError(f"LLM[{label}] API 请求失败")
         data = response.json()
 
     try:

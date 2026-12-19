@@ -442,6 +442,7 @@ python scripts/fix_curator_db.py
 | `CHAT_SYSTEM_PROMPT` | 内置提示词 | 内联系统提示词（未配置文件或文件不可用时使用） |
 | `CHAT_MAX_HISTORY` | `12` | 携带的历史消息条数 |
 | `CHAT_TIMEOUT` | `60` | 单次请求超时秒数 |
+| `CHAT_MAX_RETRIES` | `2` | 瞬时失败（5xx/429/连接错误）自动重试次数，`0` 不重试 |
 | `CHAT_MAX_OUTPUT` | `2000` | 回复最大字符数（`<=0` 不截断） |
 | `CHAT_MAX_TOKENS` | `1024` | 单次回复最大 token 数 |
 | `CHAT_MAX_INPUT` | `2000` | 单条问题最大字符数 |
