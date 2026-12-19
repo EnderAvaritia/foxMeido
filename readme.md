@@ -388,6 +388,8 @@ python scripts/fix_curator_db.py
 > **更新流程：** 检测到更新后，机器人先把更新状态写入项目根目录的 `.lock` 标记文件，再发送「🔄 更新成功」提示。提示为尽力送达（best-effort）：若 `nb run` 的自动重载恰好在拉取瞬间关闭了连接导致提示发送失败，不会报错——重启完成后会依据 `.lock` 自动补发「✅ 更新完成 + 本次提交列表」，保证用户一定能收到结果（群聊触发回发到该群，私聊触发回发到该用户私聊）。默认**不主动退出进程** —— `nb run` 自带自动重载（reload），检测到代码文件变化后会优雅重启并加载新代码。
 >
 > 若以 `--no-reload` 运行或部署在生产环境（进程管理器托管），请设置 `GIT_AUTO_PULL_FORCE_EXIT=true`：拉取成功后会主动退出进程，由 `GIT_AUTO_PULL_RESTART_CMD` / 进程管理器 / 启动脚本接管拉起。
+>
+> **权限：** `update` / `pull` 命令默认仅 NoneBot `SUPERUSERS` 可用；可通过 `UPDATE_ALLOW_USERS`（QQ 号）或 `UPDATE_ALLOW_GROUPS`（群号，群内任意成员）额外开放。`update` 默认会强制对齐远端并丢弃本地改动，开放群白名单前请评估风险。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -401,6 +403,8 @@ python scripts/fix_curator_db.py
 | `GIT_AUTO_PULL_RESTART_CMD` | — | 自定义重启命令（仅在 `FORCE_EXIT=true` 时生效；如 `systemctl restart foxmeido`） |
 | `GIT_AUTO_PULL_FORCE_EXIT` | `false` | 是否主动退出进程。默认 `false`：交给 NoneBot 自动重载；`true`：主动退出，由 `RESTART_CMD` / 进程管理器接管 |
 | `GIT_AUTO_PULL_BRANCH` | — | 目标分支（留空自动检测当前分支） |
+| `UPDATE_ALLOW_GROUPS` | — | 允许触发 `update` 的群号，逗号/空格分隔（群内任意成员；留空则仅 SUPERUSERS） |
+| `UPDATE_ALLOW_USERS` | — | 允许触发 `update` 的 QQ 号，逗号/空格分隔（留空则仅 SUPERUSERS） |
 
 ### AI 对话（可选，默认关闭）
 
@@ -604,8 +608,8 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `reminders` | `我的提醒` `提醒列表` | `plugins/reminders.py` | 查看自己的待发送提醒 |
 | `unremind <编号>` | `取消提醒` `删除提醒` | `plugins/reminders.py` | 取消自己的提醒 |
 | `wishwatch` | `愿望单降价` `降价监控` | `plugins/wish_watch.py` | 手动检查愿望单降价并推送（默认关闭） |
-| `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动） |
-| `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为） |
+| `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动；默认仅 SUPERUSERS 或白名单可用） |
+| `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为；默认仅 SUPERUSERS 或白名单可用） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
 | `paint <提示词>` | `画图` `绘画` | `plugins/paint/` | AI 生图（OpenAI-compatible Images API，默认关闭，需配置 `PAINT_ENABLED=true`） |
 | `pi <问题>` | — | `plugins/pi.py` | 调用 pi AI agent（完整 agent：可读写文件、执行命令，按群持久记忆，需白名单授权；默认关闭，未启用/未安装时静默忽略） |

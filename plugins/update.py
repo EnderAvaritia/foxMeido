@@ -18,6 +18,8 @@ update.py - 自动拉取仓库更新插件
   GIT_AUTO_PULL_RESTART_CMD=           # 自定义重启命令（如 systemctl restart bot；仅在 FORCE_EXIT=true 时生效）
   GIT_AUTO_PULL_FORCE_EXIT=false       # 是否主动退出进程（默认 false：交给 NoneBot 自动重载；true：拉取成功后强制退出，由 restart_cmd/进程管理器接管）
   GIT_AUTO_PULL_BRANCH=                # 目标分支（留空则自动检测当前分支）
+  UPDATE_ALLOW_GROUPS=                 # 允许触发 update 的群号，逗号分隔（留空仅 SUPERUSERS）
+  UPDATE_ALLOW_USERS=                  # 允许触发 update 的 QQ 号，逗号分隔（留空仅 SUPERUSERS）
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -36,7 +39,6 @@ from typing import Any
 from nonebot import require, get_driver
 from nonebot.exception import FinishedException
 from nonebot.log import logger
-from nonebot.permission import SUPERUSER
 from nonebot.plugin import on_command
 
 from plugins.env_utils import _read_dotenv as _readDotenv
@@ -576,8 +578,17 @@ update_cmd = on_command(
     aliases={"pull"},
     priority=20,
     block=True,
-    permission=SUPERUSER,
 )
+
+
+def _parse_ids(raw: str) -> set[int]:
+    """解析逗号/空格分隔的数字列表（群号 / QQ 号）。"""
+    result: set[int] = set()
+    for part in re.split(r"[,，\s]+", raw.strip()):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            result.add(int(part))
+    return result
 
 
 def _is_superuser(event: Any) -> bool:
@@ -590,11 +601,40 @@ def _is_superuser(event: Any) -> bool:
     return uid in {str(item) for item in superusers}
 
 
+def _is_authorized(event: Any) -> bool:
+    """检查触发者是否被允许使用 update 命令。
+
+    SUPERUSERS 始终放行；非超级用户可通过 UPDATE_ALLOW_USERS（QQ 号）
+    或 UPDATE_ALLOW_GROUPS（群号，群内任意成员）显式开放。
+    """
+    if _is_superuser(event):
+        return True
+
+    try:
+        uid = event_user_id(event)
+    except Exception:
+        return False
+    if uid in _parse_ids(_readDotenv("UPDATE_ALLOW_USERS")):
+        return True
+
+    try:
+        gid = event_group_id(event)
+    except Exception:
+        gid = None
+    if gid is not None and gid in _parse_ids(_readDotenv("UPDATE_ALLOW_GROUPS")):
+        return True
+    return False
+
+
 @update_cmd.handle()
 async def handleUpdate(bot, event):
-    """手动触发 git pull 并重启（仅 SUPERUSERS）。"""
-    if not _is_superuser(event):
-        await _safeFinish(update_cmd, "❌ 权限不足：仅 SUPERUSERS 可使用 update 命令")
+    """手动触发 git pull 并重启（仅 SUPERUSERS 或允许名单内用户）。"""
+    if not _is_authorized(event):
+        await _safeFinish(
+            update_cmd,
+            "❌ 权限不足：仅 SUPERUSERS，或 UPDATE_ALLOW_USERS / "
+            "UPDATE_ALLOW_GROUPS 允许的用户可使用 update 命令",
+        )
         return
 
     cleanup = await reaction_cleanup(bot, event)
