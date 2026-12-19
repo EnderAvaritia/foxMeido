@@ -17,7 +17,7 @@ from nonebot.log import logger
 
 from plugins.env_utils import get_httpx_proxy
 
-from .config import ChatConfig
+from .config import ChatConfig, LLMProfile
 from .context import build_user_content
 from .gate import clean_question
 from .store import append_history, load_history
@@ -180,27 +180,31 @@ async def _execute_tool(
 
 
 async def call_llm(
-    config: ChatConfig,
+    profile: ChatConfig | LLMProfile,
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """调用 OpenAI-compatible /chat/completions 接口，返回 assistant message。"""
-    url = config.api_base.rstrip("/") + "/chat/completions"
+    """调用 OpenAI-compatible /chat/completions 接口，返回 assistant message。
+
+    ``profile`` 可以是 ``LLMProfile``，也兼容直接传入 ``ChatConfig``。
+    """
+    label = getattr(profile, "name", "default")
+    url = profile.api_base.rstrip("/") + "/chat/completions"
     headers = {
-        "Authorization": f"Bearer {config.api_key}",
+        "Authorization": f"Bearer {profile.api_key}",
         "Content-Type": "application/json",
     }
     payload: dict[str, Any] = {
-        "model": config.model,
+        "model": profile.model,
         "messages": messages,
-        "max_tokens": config.max_tokens,
+        "max_tokens": profile.max_tokens,
         "stream": False,
     }
     if tools:
         payload["tools"] = tools
 
-    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(config.timeout)}
+    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(profile.timeout)}
     proxy = get_httpx_proxy()
     if proxy:
         client_kwargs["proxy"] = proxy
@@ -208,15 +212,17 @@ async def call_llm(
         response = await client.post(url, headers=headers, json=payload)
         if response.status_code >= 400:
             detail = response.text[:300]
-            raise RuntimeError(f"LLM API 返回 {response.status_code}: {detail}")
+            raise RuntimeError(
+                f"LLM[{label}] API 返回 {response.status_code}: {detail}"
+            )
         data = response.json()
 
     try:
         message = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError("LLM API 返回格式异常") from exc
+        raise RuntimeError(f"LLM[{label}] API 返回格式异常") from exc
     if not isinstance(message, dict):
-        raise RuntimeError("LLM API 返回格式异常")
+        raise RuntimeError(f"LLM[{label}] API 返回格式异常")
     return message
 
 
@@ -262,14 +268,31 @@ async def generate_reply(
 
     max_rounds = config.max_tool_rounds
     max_calls = config.max_tool_calls
-    total_budget = max_rounds * max_calls
+    has_images = bool(image_data_urls)
+    tools_available = bool(tools) and max_rounds > 0
+    profile, allow_tools = config.select_profile(
+        has_images=has_images,
+        has_tools=tools_available,
+    )
+    if not allow_tools:
+        tools = None
+    logger.debug(
+        "AI profile selected: name={} model={} images={} tools={}",
+        profile.name,
+        profile.model,
+        has_images,
+        bool(tools),
+    )
+
+    effective_rounds = max_rounds if tools else 0
+    total_budget = effective_rounds * max_calls
     total_calls = 0
     images: list[bytes] = []
     reply_text = ""
 
-    for round_index in range(max_rounds + 1):
-        round_tools = tools if round_index < max_rounds else None
-        message = await call_llm(config, messages, tools=round_tools)
+    for round_index in range(effective_rounds + 1):
+        round_tools = tools if round_index < effective_rounds else None
+        message = await call_llm(profile, messages, tools=round_tools)
         content = extract_content(message)
         tool_calls = message.get("tool_calls")
         if not isinstance(tool_calls, list) or not tool_calls:
@@ -277,7 +300,7 @@ async def generate_reply(
             break
 
         # 最后一轮不再执行工具调用，避免无限循环占用预算
-        if round_index >= max_rounds:
+        if round_index >= effective_rounds:
             reply_text = content
             break
 
