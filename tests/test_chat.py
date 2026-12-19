@@ -88,6 +88,7 @@ def _enabled_config(tmp_path, **overrides):
         tool_timeout_seconds=float(values.get("CHAT_TOOL_TIMEOUT_SECONDS", 30)),
         steam_tools_enabled=values.get("CHAT_STEAM_TOOLS_ENABLED", "true").lower()
         in ("true", "1", "yes"),
+        max_retries=int(values.get("CHAT_MAX_RETRIES", 2)),
     )
 
 
@@ -120,6 +121,7 @@ def test_config_parses_values(monkeypatch, tmp_path):
             "CHAT_SYSTEM_PROMPT": "custom prompt",
             "CHAT_MAX_HISTORY": "6",
             "CHAT_TIMEOUT": "15",
+            "CHAT_MAX_RETRIES": "3",
             "CHAT_MAX_OUTPUT": "500",
             "CHAT_MAX_TOKENS": "256",
             "CHAT_ALLOW_GROUPS": "123, 456，789",
@@ -137,6 +139,7 @@ def test_config_parses_values(monkeypatch, tmp_path):
     assert config.system_prompt == "custom prompt"
     assert config.max_history == 6
     assert config.timeout == 15.0
+    assert config.max_retries == 3
     assert config.max_output == 500
     assert config.max_tokens == 256
     assert config.allow_groups == frozenset({123, 456, 789})
@@ -632,6 +635,103 @@ def test_call_llm_raises_on_http_error(monkeypatch, tmp_path):
     monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
     with pytest.raises(RuntimeError, match="401"):
         asyncio.run(llm.call_llm(config, [{"role": "user", "content": "hi"}]))
+
+
+def test_call_llm_retries_transient_522_then_succeeds(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+    monkeypatch.setattr(llm, "_RETRY_BACKOFF_SECONDS", 0.0)
+    calls = {"count": 0}
+
+    class FakeResponse:
+        def __init__(self, status_code: int, text: str = "", payload=None):
+            self.status_code = status_code
+            self.text = text
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return FakeResponse(522, "")
+            return FakeResponse(
+                200, payload={"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+            )
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
+    message = asyncio.run(
+        llm.call_llm(config, [{"role": "user", "content": "hi"}])
+    )
+    assert message == {"role": "assistant", "content": "ok"}
+    assert calls["count"] == 2
+
+
+def test_call_llm_raises_after_retries_exhausted(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+    monkeypatch.setattr(llm, "_RETRY_BACKOFF_SECONDS", 0.0)
+    calls = {"count": 0}
+
+    class FakeResponse:
+        status_code = 522
+        text = ""
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls["count"] += 1
+            return FakeResponse()
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(RuntimeError, match="522"):
+        asyncio.run(llm.call_llm(config, [{"role": "user", "content": "hi"}]))
+    assert calls["count"] == 3
+
+
+def test_call_llm_does_not_retry_non_retryable_status(monkeypatch, tmp_path):
+    config = _enabled_config(tmp_path)
+    calls = {"count": 0}
+
+    class FakeResponse:
+        status_code = 401
+        text = "unauthorized"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls["count"] += 1
+            return FakeResponse()
+
+    monkeypatch.setattr(llm.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(RuntimeError, match="401"):
+        asyncio.run(llm.call_llm(config, [{"role": "user", "content": "hi"}]))
+    assert calls["count"] == 1
 
 
 def test_call_llm_raises_on_malformed_response(monkeypatch, tmp_path):
