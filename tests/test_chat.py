@@ -138,6 +138,50 @@ def test_config_parses_values(monkeypatch, tmp_path):
     assert config.db_path == db_path
 
 
+def test_config_loads_system_prompt_file(monkeypatch, tmp_path):
+    persona = tmp_path / "personas" / "fox.md"
+    persona.parent.mkdir()
+    persona.write_text("你是小狐。\n\n请简短回答。\n", encoding="utf-8-sig")
+    _patch_env(
+        monkeypatch,
+        {
+            "CHAT_SYSTEM_PROMPT_FILE": "personas/fox.md",
+            "CHAT_SYSTEM_PROMPT": "内联提示词",
+            "CHAT_DB_PATH": str(tmp_path / "chat.db"),
+        },
+    )
+    monkeypatch.setattr(chat_config, "_PROJECT_ROOT", str(tmp_path))
+
+    config = chat_config.get_chat_config()
+    assert config.system_prompt == "你是小狐。\n\n请简短回答。"
+
+
+def test_config_system_prompt_file_fallbacks(monkeypatch, tmp_path):
+    empty = tmp_path / "empty.md"
+    empty.write_text(" \n", encoding="utf-8")
+    _patch_env(
+        monkeypatch,
+        {
+            "CHAT_SYSTEM_PROMPT_FILE": str(tmp_path / "missing.md"),
+            "CHAT_SYSTEM_PROMPT": "内联提示词",
+            "CHAT_DB_PATH": str(tmp_path / "chat.db"),
+        },
+    )
+    assert chat_config.get_chat_config().system_prompt == "内联提示词"
+
+    _patch_env(
+        monkeypatch,
+        {
+            "CHAT_SYSTEM_PROMPT_FILE": str(empty),
+            "CHAT_DB_PATH": str(tmp_path / "chat.db"),
+        },
+    )
+    assert (
+        chat_config.get_chat_config().system_prompt
+        == chat_config.DEFAULT_SYSTEM_PROMPT
+    )
+
+
 def test_config_invalid_numbers_fall_back(monkeypatch, tmp_path):
     _patch_env(
         monkeypatch,
