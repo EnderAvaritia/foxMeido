@@ -18,8 +18,8 @@ update.py - 自动拉取仓库更新插件
   GIT_AUTO_PULL_RESTART_CMD=           # 自定义重启命令（如 systemctl restart bot；仅在 FORCE_EXIT=true 时生效）
   GIT_AUTO_PULL_FORCE_EXIT=false       # 是否主动退出进程（默认 false：交给 NoneBot 自动重载；true：拉取成功后强制退出，由 restart_cmd/进程管理器接管）
   GIT_AUTO_PULL_BRANCH=                # 目标分支（留空则自动检测当前分支）
-  UPDATE_ALLOW_GROUPS=                 # 允许触发 update 的群号，逗号分隔（留空仅 SUPERUSERS）
-  UPDATE_ALLOW_USERS=                  # 允许触发 update 的 QQ 号，逗号分隔（留空仅 SUPERUSERS）
+  UPDATE_ALLOW_GROUPS=                 # 允许触发 update 的群号，逗号分隔（留空不解锁）
+  UPDATE_ALLOW_USERS=                  # 允许触发 update 的 QQ 号，逗号分隔（留空不解锁）
 """
 
 from __future__ import annotations
@@ -591,25 +591,12 @@ def _parse_ids(raw: str) -> set[int]:
     return result
 
 
-def _is_superuser(event: Any) -> bool:
-    """显式检查触发者是否为 SUPERUSERS，避免权限配置被绕过。"""
-    try:
-        uid = str(event_user_id(event))
-    except Exception:
-        return False
-    superusers = getattr(get_driver().config, "superusers", set())
-    return uid in {str(item) for item in superusers}
-
-
 def _is_authorized(event: Any) -> bool:
     """检查触发者是否被允许使用 update 命令。
 
-    SUPERUSERS 始终放行；非超级用户可通过 UPDATE_ALLOW_USERS（QQ 号）
-    或 UPDATE_ALLOW_GROUPS（群号，群内任意成员）显式开放。
+    仅允许 UPDATE_ALLOW_USERS（QQ 号）或 UPDATE_ALLOW_GROUPS（群号，
+    群内任意成员）名单中的用户；SUPERUSERS 不再自动放行。
     """
-    if _is_superuser(event):
-        return True
-
     try:
         uid = event_user_id(event)
     except Exception:
@@ -628,11 +615,11 @@ def _is_authorized(event: Any) -> bool:
 
 @update_cmd.handle()
 async def handleUpdate(bot, event):
-    """手动触发 git pull 并重启（仅 SUPERUSERS 或允许名单内用户）。"""
+    """手动触发 git pull 并重启（仅允许名单内用户）。"""
     if not _is_authorized(event):
         await _safeFinish(
             update_cmd,
-            "❌ 权限不足：仅 SUPERUSERS，或 UPDATE_ALLOW_USERS / "
+            "❌ 权限不足：仅 UPDATE_ALLOW_USERS / "
             "UPDATE_ALLOW_GROUPS 允许的用户可使用 update 命令",
         )
         return
