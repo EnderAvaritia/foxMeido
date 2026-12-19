@@ -68,6 +68,8 @@ def _enabled_config(tmp_path, **overrides):
         in ("true", "1", "yes"),
         wake_name_enabled=values.get("CHAT_WAKE_NAME_ENABLED", "false").lower()
         in ("true", "1", "yes"),
+        wake_reply_enabled=values.get("CHAT_WAKE_REPLY_ENABLED", "false").lower()
+        in ("true", "1", "yes"),
         api_base=values.get("CHAT_API_BASE", chat_config.DEFAULT_API_BASE),
         api_key=values.get("CHAT_API_KEY", ""),
         model=values.get("CHAT_MODEL", chat_config.DEFAULT_MODEL),
@@ -95,6 +97,7 @@ def test_config_defaults_disabled(monkeypatch, tmp_path):
     assert config.enabled is False
     assert config.wake_at_enabled is False
     assert config.wake_name_enabled is False
+    assert config.wake_reply_enabled is False
     assert config.ready is False
     assert config.api_base == chat_config.DEFAULT_API_BASE
     assert config.model == chat_config.DEFAULT_MODEL
@@ -110,6 +113,7 @@ def test_config_parses_values(monkeypatch, tmp_path):
             "CHAT_ENABLED": "true",
             "CHAT_WAKE_AT_ENABLED": "true",
             "CHAT_WAKE_NAME_ENABLED": "true",
+            "CHAT_WAKE_REPLY_ENABLED": "true",
             "CHAT_API_BASE": "https://example.com/v1",
             "CHAT_API_KEY": "sk-test",
             "CHAT_MODEL": "test-model",
@@ -126,6 +130,7 @@ def test_config_parses_values(monkeypatch, tmp_path):
     assert config.enabled is True
     assert config.wake_at_enabled is True
     assert config.wake_name_enabled is True
+    assert config.wake_reply_enabled is True
     assert config.ready is True
     assert config.api_base == "https://example.com/v1"
     assert config.model == "test-model"
@@ -310,6 +315,64 @@ def test_reply_only_does_not_wake(tmp_path):
     event = _event(to_me=True, at_bot=False)
     config = _enabled_config(tmp_path, CHAT_WAKE_NAME_ENABLED="true")
     assert gate.eligible_for_chat(event, config) is False
+
+
+def _reply_event(*, sender_id: int = 10000, text: str = "继续"):
+    event = _event(text=text, at_bot=False, to_me=True)
+    event.reply = SimpleNamespace(
+        sender=SimpleNamespace(user_id=sender_id),
+        message=[SimpleNamespace(type="text", data={"text": "原消息"})],
+    )
+    return event
+
+
+def test_reply_to_bot_wakes_when_enabled(tmp_path):
+    event = _reply_event(sender_id=10000)
+    disabled = _enabled_config(tmp_path, CHAT_WAKE_AT_ENABLED="false")
+    assert gate.eligible_for_chat(event, disabled) is False
+
+    enabled = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_REPLY_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, enabled) is True
+
+
+def test_reply_to_other_user_does_not_wake(tmp_path):
+    event = _reply_event(sender_id=10001)
+    config = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_REPLY_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, config) is False
+
+
+def test_milky_reply_sender_id_wakes(tmp_path):
+    event = _event(text="继续", at_bot=False, to_me=True)
+    event.reply = SimpleNamespace(sender_id=10000)
+    config = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_REPLY_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, config) is True
+
+
+def test_reply_segment_sender_id_fallback(tmp_path):
+    event = _event(text="继续", at_bot=False, to_me=True)
+    event.reply = None
+    event.original_message = [
+        {"type": "reply", "data": {"message_seq": 1, "sender_id": 10000}},
+        {"type": "text", "data": {"text": "继续"}},
+    ]
+    config = _enabled_config(
+        tmp_path,
+        CHAT_WAKE_AT_ENABLED="false",
+        CHAT_WAKE_REPLY_ENABLED="true",
+    )
+    assert gate.eligible_for_chat(event, config) is True
 
 
 def test_history_roundtrip_and_isolation(tmp_path):

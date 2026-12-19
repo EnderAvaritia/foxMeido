@@ -4,6 +4,7 @@ gate.py - AI 对话触发条件判断
 仅群聊生效；必须显式启用以下至少一种唤醒方式（默认都关闭）：
     CHAT_WAKE_AT_ENABLED    消息 @机器人
     CHAT_WAKE_NAME_ENABLED  消息以 NICKNAME 中的昵称开头
+    CHAT_WAKE_REPLY_ENABLED 引用回复机器人消息
 """
 
 from __future__ import annotations
@@ -35,11 +36,16 @@ def _segments(event: Any) -> list[Any]:
 
 
 def _seg_type(segment: Any) -> str:
+    if isinstance(segment, dict):
+        return str(segment.get("type", "") or "")
     return str(getattr(segment, "type", "") or "")
 
 
 def _seg_data(segment: Any) -> dict[str, Any]:
-    data = getattr(segment, "data", None)
+    if isinstance(segment, dict):
+        data = segment.get("data")
+    else:
+        data = getattr(segment, "data", None)
     return data if isinstance(data, dict) else {}
 
 
@@ -91,6 +97,61 @@ def _configured_nicknames() -> set[str]:
         return set()
 
 
+def _reply_sender_id(event: Any) -> str:
+    """提取被引用消息的发送者 QQ 号（兼容适配器 Reply 对象与原始段）。"""
+    reply = getattr(event, "reply", None)
+    if reply is not None:
+        sender = (
+            reply.get("sender")
+            if isinstance(reply, dict)
+            else getattr(reply, "sender", None)
+        )
+        if isinstance(sender, dict):
+            value = sender.get("user_id")
+            if value is not None:
+                return str(value)
+        elif sender is not None:
+            value = getattr(sender, "user_id", None)
+            if value is not None:
+                return str(value)
+        if isinstance(reply, dict):
+            for key in ("sender_id", "user_id"):
+                value = reply.get(key)
+                if value is not None:
+                    return str(value)
+        else:
+            for attr in ("sender_id", "user_id"):
+                value = getattr(reply, attr, None)
+                if value is not None:
+                    return str(value)
+
+    for segment in _segments(event):
+        if _seg_type(segment) != "reply":
+            continue
+        data = _seg_data(segment)
+        value = data.get("sender_id")
+        if value is None:
+            value = data.get("user_id")
+        if value is not None:
+            return str(value)
+        sender = data.get("sender")
+        if isinstance(sender, dict):
+            value = sender.get("user_id")
+            if value is None:
+                value = sender.get("sender_id")
+            if value is not None:
+                return str(value)
+    return ""
+
+
+def _is_reply_to_bot(event: Any) -> bool:
+    """判断当前消息是否引用回复了机器人自己发送的消息。"""
+    self_id = str(getattr(event, "self_id", "") or "")
+    if not self_id:
+        return False
+    return _reply_sender_id(event) == self_id
+
+
 def _starts_with_nickname(event: Any, nicknames: set[str]) -> bool:
     """判断原始消息是否以配置的机器人昵称开头。"""
     if not nicknames:
@@ -121,7 +182,11 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
     """判断事件是否应进入 AI 对话：群聊 + 已启用的唤醒方式 + 有文本。"""
     if not config.enabled:
         return False
-    if not (config.wake_at_enabled or config.wake_name_enabled):
+    if not (
+        config.wake_at_enabled
+        or config.wake_name_enabled
+        or config.wake_reply_enabled
+    ):
         return False
 
     received = receive(event)
@@ -143,7 +208,8 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
     name_wake = config.wake_name_enabled and _starts_with_nickname(
         event, _configured_nicknames()
     )
-    if not (at_wake or name_wake):
+    reply_wake = config.wake_reply_enabled and _is_reply_to_bot(event)
+    if not (at_wake or name_wake or reply_wake):
         return False
 
     if config.allow_groups and received.group_id not in config.allow_groups:
