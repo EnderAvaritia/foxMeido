@@ -71,6 +71,10 @@ def test_chat_config_markdown_flag(monkeypatch, tmp_path):
     monkeypatch.setattr(env_utils, "_read_dotenv", lambda key: values.get(key, ""))
     monkeypatch.setattr(chat_config, "_read_dotenv", lambda key: values.get(key, ""))
     assert chat_config.get_chat_config().markdown_enabled is False
+    assert chat_config.get_chat_config().markdown_image_enabled is False
 
     values["CHAT_MARKDOWN_ENABLED"] = "true"
-    assert chat_config.get_chat_config().markdown_enabled is True
+    values["CHAT_MARKDOWN_IMAGE_ENABLED"] = "true"
+    config = chat_config.get_chat_config()
+    assert config.markdown_enabled is True
+    assert config.markdown_image_enabled is True

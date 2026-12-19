@@ -90,6 +90,12 @@ def _enabled_config(tmp_path, **overrides):
         in ("true", "1", "yes"),
         archive_tools_enabled=values.get("CHAT_ARCHIVE_TOOLS_ENABLED", "true").lower()
         in ("true", "1", "yes"),
+        markdown_enabled=values.get("CHAT_MARKDOWN_ENABLED", "false").lower()
+        in ("true", "1", "yes"),
+        markdown_image_enabled=values.get(
+            "CHAT_MARKDOWN_IMAGE_ENABLED", "false"
+        ).lower()
+        in ("true", "1", "yes"),
         max_retries=int(values.get("CHAT_MAX_RETRIES", 2)),
     )
 
@@ -882,3 +888,77 @@ def test_handle_chat_adds_and_removes_reaction(monkeypatch, tmp_path):
 
     asyncio.run(chat_plugin.handle_chat(object(), _event(user_id=55555)))
     assert calls == ["add", "generate", "send", "remove"]
+
+
+def test_handle_chat_renders_markdown_image(monkeypatch, tmp_path):
+    import plugins.chat as chat_plugin
+
+    config = _enabled_config(
+        tmp_path,
+        CHAT_USER_COOLDOWN_SECONDS="0",
+        CHAT_MARKDOWN_IMAGE_ENABLED="true",
+    )
+    rendered: list[str] = []
+    sent: list[object] = []
+
+    async def fake_cleanup(bot, event):
+        return None
+
+    async def fake_generate_reply(*args, **kwargs):
+        return SimpleNamespace(text="**你好**", images=[])
+
+    async def fake_render(text):
+        rendered.append(text)
+        return b"PNG"
+
+    async def fake_send(message, **kwargs):
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr(chat_plugin, "reaction_cleanup", fake_cleanup)
+    monkeypatch.setattr(chat_plugin, "get_chat_config", lambda: config)
+    monkeypatch.setattr(chat_plugin, "generate_reply", fake_generate_reply)
+    monkeypatch.setattr(chat_plugin, "render_markdown_image", fake_render)
+    monkeypatch.setattr(chat_plugin, "image", lambda raw=None: ("img", raw))
+    monkeypatch.setattr(chat_plugin, "send", fake_send)
+
+    asyncio.run(chat_plugin.handle_chat(object(), _event(user_id=55556)))
+    assert rendered == ["**你好**"]
+    assert sent == [("img", b"PNG")]
+
+
+def test_handle_chat_markdown_image_falls_back_to_native(monkeypatch, tmp_path):
+    import plugins.chat as chat_plugin
+
+    config = _enabled_config(
+        tmp_path,
+        CHAT_USER_COOLDOWN_SECONDS="0",
+        CHAT_MARKDOWN_ENABLED="true",
+        CHAT_MARKDOWN_IMAGE_ENABLED="true",
+    )
+    sent: list[object] = []
+
+    async def fake_cleanup(bot, event):
+        return None
+
+    async def fake_generate_reply(*args, **kwargs):
+        return SimpleNamespace(text="**你好**", images=[])
+
+    async def fake_render(text):
+        return None
+
+    async def fake_send(message, **kwargs):
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr(chat_plugin, "reaction_cleanup", fake_cleanup)
+    monkeypatch.setattr(chat_plugin, "get_chat_config", lambda: config)
+    monkeypatch.setattr(chat_plugin, "generate_reply", fake_generate_reply)
+    monkeypatch.setattr(chat_plugin, "render_markdown_image", fake_render)
+    monkeypatch.setattr(
+        chat_plugin, "markdown", lambda text: ("markdown", text)
+    )
+    monkeypatch.setattr(chat_plugin, "send", fake_send)
+
+    asyncio.run(chat_plugin.handle_chat(object(), _event(user_id=55557)))
+    assert sent == [("markdown", "**你好**")]
