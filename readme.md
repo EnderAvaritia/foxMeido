@@ -418,6 +418,7 @@ python scripts/fix_curator_db.py
 - 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）
 - 入站的 Milky `markdown` 消息段会被提取文本，用于引用摘要、对话与消息归档；设置 `CHAT_MARKDOWN_ENABLED=true` 后，AI 的纯文本回复会尝试以 Milky 原生 Markdown 发送，其他协议或发送失败时自动降级为纯文本（含图片回复保持文本+图片）
+- 支持按能力拆分服务商/模型：默认仍使用 `CHAT_*`；可分别配置 `CHAT_VISION_*`（图片理解）和 `CHAT_TOOL_*`（带 Steam/生图工具的对话）。图片与工具同时存在时优先选择同时支持两者的 profile；都不支持时保留图片并关闭工具。覆盖不同 origin 的 `API_BASE` 且未填对应 `API_KEY` 时不会继承 `CHAT_API_KEY`
 
 **配置（`.env`）：**
 
@@ -446,6 +447,14 @@ python scripts/fix_curator_db.py
 | `CHAT_VISION_MAX_IMAGES` | `2` | 单条消息最多携带的图片数（1-4） |
 | `CHAT_VISION_MAX_IMAGE_BYTES` | `5242880` | 单张图片最大字节数（默认 5 MiB） |
 | `CHAT_VISION_TIMEOUT_SECONDS` | `15` | 图片下载超时秒数 |
+| `CHAT_VISION_API_BASE` | 回退 `CHAT_API_BASE` | 图片理解服务商地址 |
+| `CHAT_VISION_API_KEY` | 同源继承 `CHAT_API_KEY` | 图片理解 API Key |
+| `CHAT_VISION_MODEL` | 回退 `CHAT_MODEL` | 图片理解模型名 |
+| `CHAT_VISION_SUPPORTS_TOOLS` | `false` | 视觉模型是否支持 function calling |
+| `CHAT_TOOL_API_BASE` | 回退 `CHAT_API_BASE` | 工具调用服务商地址 |
+| `CHAT_TOOL_API_KEY` | 同源继承 `CHAT_API_KEY` | 工具调用 API Key |
+| `CHAT_TOOL_MODEL` | 回退 `CHAT_MODEL` | 工具调用模型名 |
+| `CHAT_TOOL_SUPPORTS_VISION` | `false` | 工具模型是否支持图片输入 |
 | `CHAT_ALLOW_GROUPS` | — | 允许使用的群号，逗号分隔（留空 = 所有群） |
 | `CHAT_DB_PATH` | `data/db/chat.db` | 对话历史 SQLite 路径 |
 

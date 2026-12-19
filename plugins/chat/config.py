@@ -27,6 +27,19 @@ config.py - AI 对话配置
     CHAT_VISION_TIMEOUT_SECONDS 图片下载超时秒数（默认 15）
     CHAT_ALLOW_GROUPS     允许的群号，逗号分隔（留空 = 所有群）
     CHAT_DB_PATH          对话历史 SQLite 路径（默认 data/db/chat.db）
+
+多服务商 / 多模型（可选，均默认回退 CHAT_*）：
+    CHAT_VISION_API_BASE / CHAT_VISION_API_KEY / CHAT_VISION_MODEL
+        图片理解使用的服务商与模型；未设置时沿用 CHAT_*。
+    CHAT_VISION_SUPPORTS_TOOLS
+        视觉模型是否同时支持 function calling（默认 false）。
+    CHAT_TOOL_API_BASE / CHAT_TOOL_API_KEY / CHAT_TOOL_MODEL
+        工具调用使用的服务商与模型；未设置时沿用 CHAT_*。
+    CHAT_TOOL_SUPPORTS_VISION
+        工具模型是否同时支持图片输入（默认 false）。
+
+安全：覆盖配置使用不同 API Base 且未显式设置对应 API Key 时，不会继承
+CHAT_API_KEY，避免把聊天密钥发给第三方。
 """
 
 from __future__ import annotations
@@ -34,6 +47,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from plugins.env_utils import _env_bool, _env_float, _env_int, _read_dotenv
 
@@ -48,6 +62,24 @@ DEFAULT_SYSTEM_PROMPT = (
     "你是一个运行在 QQ 群里的 AI 助手。请用简洁、自然的中文回答，直接解决问题；"
     "不确定的内容如实说明，不要编造。"
 )
+
+
+@dataclass(frozen=True)
+class LLMProfile:
+    """一次请求使用的服务商 / 模型 profile。"""
+
+    name: str
+    api_base: str
+    api_key: str
+    model: str
+    timeout: float
+    max_tokens: int
+    supports_vision: bool = False
+    supports_tools: bool = False
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.api_base and self.api_key and self.model)
 
 
 @dataclass(frozen=True)
@@ -79,11 +111,117 @@ class ChatConfig:
     vision_max_images: int = 2
     vision_max_image_bytes: int = 5 * 1024 * 1024
     vision_timeout_seconds: float = 15.0
+    vision_api_base: str = ""
+    vision_api_key: str = ""
+    vision_model: str = ""
+    vision_supports_tools: bool = False
+    tool_api_base: str = ""
+    tool_api_key: str = ""
+    tool_model: str = ""
+    tool_supports_vision: bool = False
 
     @property
     def ready(self) -> bool:
         """配置是否完整到可以发起请求。"""
         return bool(self.api_base and self.api_key and self.model)
+
+    @property
+    def default_profile(self) -> LLMProfile:
+        return LLMProfile(
+            name="default",
+            api_base=self.api_base,
+            api_key=self.api_key,
+            model=self.model,
+            timeout=self.timeout,
+            max_tokens=self.max_tokens,
+            supports_vision=True,
+            supports_tools=True,
+        )
+
+    @property
+    def vision_profile(self) -> LLMProfile | None:
+        if not (self.vision_api_base or self.vision_api_key or self.vision_model):
+            return None
+        base = self.vision_api_base or self.api_base
+        if self.vision_api_key:
+            key = self.vision_api_key
+        elif self.vision_api_base and not _same_origin(
+            self.vision_api_base, self.api_base
+        ):
+            key = ""
+        else:
+            key = self.api_key
+        return LLMProfile(
+            name="vision",
+            api_base=base,
+            api_key=key,
+            model=self.vision_model or self.model,
+            timeout=self.timeout,
+            max_tokens=self.max_tokens,
+            supports_vision=True,
+            supports_tools=self.vision_supports_tools,
+        )
+
+    @property
+    def tool_profile(self) -> LLMProfile | None:
+        if not (self.tool_api_base or self.tool_api_key or self.tool_model):
+            return None
+        base = self.tool_api_base or self.api_base
+        if self.tool_api_key:
+            key = self.tool_api_key
+        elif self.tool_api_base and not _same_origin(
+            self.tool_api_base, self.api_base
+        ):
+            key = ""
+        else:
+            key = self.api_key
+        return LLMProfile(
+            name="tool",
+            api_base=base,
+            api_key=key,
+            model=self.tool_model or self.model,
+            timeout=self.timeout,
+            max_tokens=self.max_tokens,
+            supports_vision=self.tool_supports_vision,
+            supports_tools=True,
+        )
+
+    def select_profile(
+        self,
+        *,
+        has_images: bool,
+        has_tools: bool,
+    ) -> tuple[LLMProfile, bool]:
+        """按能力选择本次对话使用的 profile。
+
+        Returns:
+            (profile, allow_tools)。当图片与工具同时存在，但视觉/工具覆盖
+            profile 都不支持另一项能力时，优先保证图片输入并关闭本轮工具。
+        """
+        default = self.default_profile
+        vision = self.vision_profile
+        tool = self.tool_profile
+
+        if has_images and has_tools:
+            if vision is not None and vision.ready and vision.supports_tools:
+                return vision, True
+            if tool is not None and tool.ready and tool.supports_vision:
+                return tool, True
+            if vision is not None and vision.ready:
+                return vision, False
+            if vision is None:
+                # 未配置视觉覆盖时，默认 profile 仍按旧行为同时承担图片与工具。
+                return default, True
+            return default, True
+        if has_images:
+            if vision is not None and vision.ready:
+                return vision, False
+            return default, has_tools
+        if has_tools:
+            if tool is not None and tool.ready:
+                return tool, True
+            return default, True
+        return default, False
 
 
 def _int_env(
@@ -118,19 +256,77 @@ def parse_group_ids(raw: str) -> frozenset[int]:
     return frozenset(result)
 
 
+def _same_origin(url_a: str, url_b: str) -> bool:
+    """判断两个 API 地址是否同源（scheme + host + port）。"""
+    try:
+        a = urlsplit(url_a)
+        b = urlsplit(url_b)
+    except ValueError:
+        return False
+    return (a.scheme.lower(), a.netloc.lower()) == (
+        b.scheme.lower(),
+        b.netloc.lower(),
+    )
+
+
+def _resolve_profile_fields(
+    prefix: str,
+    *,
+    default_base: str,
+    default_key: str,
+    default_model: str,
+) -> tuple[str, str, str]:
+    """解析覆盖 profile 的 base/key/model。
+
+    三者均未配置时返回空字符串，表示没有覆盖 profile。
+    覆盖了不同 origin 的 API Base 且未显式提供 key 时，不继承默认 key。
+    """
+    raw_base = _read_dotenv(f"{prefix}API_BASE").strip()
+    raw_key = _read_dotenv(f"{prefix}API_KEY").strip()
+    raw_model = _read_dotenv(f"{prefix}MODEL").strip()
+    if not (raw_base or raw_key or raw_model):
+        return "", "", ""
+
+    base = raw_base or default_base
+    if raw_key:
+        key = raw_key
+    elif raw_base and not _same_origin(raw_base, default_base):
+        key = ""
+    else:
+        key = default_key
+    model = raw_model or default_model
+    return base, key, model
+
+
 def get_chat_config() -> ChatConfig:
     """每次调用时从环境变量 / .env 读取配置。"""
     db_path = _read_dotenv("CHAT_DB_PATH") or os.path.join("data", "db", "chat.db")
     if not os.path.isabs(db_path):
         db_path = os.path.join(_PROJECT_ROOT, db_path)
 
+    api_base = (_read_dotenv("CHAT_API_BASE") or DEFAULT_API_BASE).strip()
+    api_key = _read_dotenv("CHAT_API_KEY").strip()
+    model = (_read_dotenv("CHAT_MODEL") or DEFAULT_MODEL).strip()
+    vision_base, vision_key, vision_model = _resolve_profile_fields(
+        "CHAT_VISION_",
+        default_base=api_base,
+        default_key=api_key,
+        default_model=model,
+    )
+    tool_base, tool_key, tool_model = _resolve_profile_fields(
+        "CHAT_TOOL_",
+        default_base=api_base,
+        default_key=api_key,
+        default_model=model,
+    )
+
     return ChatConfig(
         enabled=_env_bool("CHAT_ENABLED", "false"),
         wake_at_enabled=_env_bool("CHAT_WAKE_AT_ENABLED", "false"),
         wake_name_enabled=_env_bool("CHAT_WAKE_NAME_ENABLED", "false"),
-        api_base=(_read_dotenv("CHAT_API_BASE") or DEFAULT_API_BASE).strip(),
-        api_key=_read_dotenv("CHAT_API_KEY").strip(),
-        model=(_read_dotenv("CHAT_MODEL") or DEFAULT_MODEL).strip(),
+        api_base=api_base,
+        api_key=api_key,
+        model=model,
         system_prompt=_read_dotenv("CHAT_SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT,
         max_history=_int_env("CHAT_MAX_HISTORY", 12, maximum=200),
         timeout=_float_env("CHAT_TIMEOUT", 60.0, minimum=1.0, maximum=600.0),
@@ -169,4 +365,14 @@ def get_chat_config() -> ChatConfig:
         vision_timeout_seconds=_float_env(
             "CHAT_VISION_TIMEOUT_SECONDS", 15.0, minimum=1.0, maximum=60.0
         ),
+        vision_api_base=vision_base,
+        vision_api_key=vision_key,
+        vision_model=vision_model,
+        vision_supports_tools=_env_bool(
+            "CHAT_VISION_SUPPORTS_TOOLS", "false"
+        ),
+        tool_api_base=tool_base,
+        tool_api_key=tool_key,
+        tool_model=tool_model,
+        tool_supports_vision=_env_bool("CHAT_TOOL_SUPPORTS_VISION", "false"),
     )
