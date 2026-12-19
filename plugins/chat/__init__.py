@@ -17,6 +17,7 @@ CHAT_WAKE_REPLY_ENABLED。配置见 plugins/chat/config.py / .env.example。
     tools.py   工具注册表
     store.py   会话历史存储（独立 SQLite）
     llm.py     OpenAI-compatible 调用与回复生成
+    markdown_image.py Markdown 转 PNG 图片（Playwright）
     __init__.py NoneBot matcher 与事件处理
 """
 
@@ -36,6 +37,7 @@ from .context import extract_image_urls, extract_quoted_text, load_image_data_ur
 from .gate import clean_question, eligible_for_chat
 from .limits import CooldownLimiter, LoopSemaphorePool, SessionLockPool
 from .llm import generate_reply
+from .markdown_image import render_markdown_image
 
 _chat_cooldowns = CooldownLimiter()
 _chat_session_locks = SessionLockPool()
@@ -127,6 +129,12 @@ async def handle_chat(bot, event: Event) -> None:
             images = result.images
         except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
             logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
+
+        if config.markdown_image_enabled and reply_text and not images:
+            rendered = await render_markdown_image(reply_text)
+            if rendered:
+                await send(image(raw=rendered), matcher=chat_fallback, finish=True)
+                return
 
         if config.markdown_enabled and reply_text and not images:
             try:
