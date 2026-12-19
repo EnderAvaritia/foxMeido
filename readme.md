@@ -422,6 +422,7 @@ python scripts/fix_curator_db.py
 - **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
 - 若同时启用 AI 生图（`PAINT_ENABLED=true` 且配置完整），对话模型可通过 `generate_image` 工具在回复中直接发图（需要模型支持 function calling）
 - 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
+- 同时开启消息归档（`MESSAGE_ARCHIVE_ENABLED=true`）时，向模型提供当前会话的归档只读工具：`chat_read_messages`（按日期读取，默认今天，可按昵称/QQ 过滤）、`chat_search_messages`（关键词搜索）、`chat_get_message`（按 `message_id` 查发送者与内容）；可用 `CHAT_ARCHIVE_TOOLS_ENABLED=false` 关闭。工具只能访问当前群聊/私聊，不能跨会话查询
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）
 - 入站的 Milky `markdown` 消息段会被提取文本，用于引用摘要、对话与消息归档；设置 `CHAT_MARKDOWN_ENABLED=true` 后，AI 的纯文本回复会尝试以 Milky 原生 Markdown 发送，其他协议或发送失败时自动降级为纯文本（含图片回复保持文本+图片）
 - 支持按能力拆分服务商/模型：默认仍使用 `CHAT_*`；可分别配置 `CHAT_VISION_*`（图片理解）和 `CHAT_TOOL_*`（带 Steam/生图工具的对话）。图片与工具同时存在时优先选择同时支持两者的 profile；都不支持时保留图片并关闭工具。覆盖不同 origin 的 `API_BASE` 且未填对应 `API_KEY` 时不会继承 `CHAT_API_KEY`
@@ -452,6 +453,7 @@ python scripts/fix_curator_db.py
 | `CHAT_MAX_TOOL_CALLS` | `4` | 单轮最多执行的工具调用数 |
 | `CHAT_TOOL_TIMEOUT_SECONDS` | `30` | 单个工具调用超时秒数 |
 | `CHAT_STEAM_TOOLS_ENABLED` | `true` | 是否向模型提供 Steam 只读工具 |
+| `CHAT_ARCHIVE_TOOLS_ENABLED` | `true` | 是否向模型提供消息归档只读工具（需开启 `MESSAGE_ARCHIVE_ENABLED`） |
 | `CHAT_MARKDOWN_ENABLED` | `false` | AI 纯文本回复尝试使用原生 Markdown（Milky 生效；其他协议/失败时降级纯文本） |
 | `CHAT_VISION_ENABLED` | `false` | 是否启用图片理解（需模型支持多模态输入） |
 | `CHAT_VISION_MAX_IMAGES` | `2` | 单条消息最多携带的图片数（1-4） |
@@ -494,6 +496,8 @@ python scripts/fix_curator_db.py
 ### 消息归档（可选，默认关闭）
 
 开启后会归档收到的群聊/私聊文本消息到独立 SQLite（`data/db/message_archive.db`），并建立 FTS5 全文索引。搜索仅在当前群聊/私聊范围内进行；SQLite 不支持 FTS5 或查询过短时自动回退 `LIKE`。
+
+同时开启 AI 对话（`CHAT_ENABLED=true`）后，对话模型会自动获得三个只读归档工具：`chat_read_messages`（按日期读取当前会话消息，默认今天，可用 `user` 按昵称/QQ 过滤）、`chat_search_messages`（关键词搜索）和 `chat_get_message`（按平台消息 ID 查发送者与内容）。可用于“总结今天的发言”“某条消息是谁发的”这类请求；工具严格限定在当前会话内，设置 `CHAT_ARCHIVE_TOOLS_ENABLED=false` 可关闭。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -711,7 +715,8 @@ foxMeido/
     ├── wish_watch.py     # 愿望单降价监控（默认关闭，wishwatch）
     ├── message_archive/  # 消息归档 + FTS5 搜索（默认关闭，archive 命令）
     │   ├── __init__.py   #   归档 matcher 与 archive 命令
-    │   └── store.py      #   SQLite / FTS5 存储与 LIKE 回退
+    │   ├── store.py      #   SQLite / FTS5 存储与 LIKE 回退
+    │   └── tools.py      #   AI 对话归档只读工具（当前会话范围）
     ├── pi.py             # 调用 pi 命令行 AI agent（完整 agent + 白名单鉴权，默认关闭）
     └── db/                 # 数据库抽象层（sqlite / noco 双后端指令）
         ├── __init__.py     #   抽象层：DatabaseBackend 接口 + get_backend() 工厂

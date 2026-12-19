@@ -257,3 +257,65 @@ def list_recent_messages(
             LIMIT ?
         """
         return _select_columns(conn, sql, (chat_id, limit))
+
+
+def get_message_by_id(
+    db_path: str,
+    chat_id: str,
+    message_id: int,
+) -> dict[str, Any] | None:
+    """在当前会话归档中按平台消息 ID 查找单条消息；找不到返回 None。"""
+    conn, _ = _connection(db_path)
+    with closing(conn):
+        sql = f"""
+            SELECT {_MESSAGE_COLUMNS}
+            FROM messages m
+            WHERE m.chat_id = ? AND m.message_id = ?
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT 1
+        """
+        rows = _select_columns(conn, sql, (chat_id, int(message_id)))
+        return rows[0] if rows else None
+
+
+def list_messages_between(
+    db_path: str,
+    chat_id: str,
+    start: float,
+    end: float,
+    limit: int = 100,
+    user: str = "",
+) -> tuple[list[dict[str, Any]], int]:
+    """列出当前会话在 [start, end) 时间范围内的消息（按时间正序）。
+
+    超出 ``limit`` 时保留最新的 ``limit`` 条。``user`` 可按 QQ 号精确匹配
+    或按昵称子串过滤。返回 ``(消息列表, 过滤后总条数)``。
+    """
+    limit = max(1, min(int(limit), 200))
+    conn, _ = _connection(db_path)
+    with closing(conn):
+        where = ["m.chat_id = ?", "m.created_at >= ?", "m.created_at < ?"]
+        params: list[Any] = [chat_id, float(start), float(end)]
+        user = (user or "").strip()
+        if user:
+            where.append(
+                "(CAST(m.user_id AS TEXT) = ? OR m.nickname LIKE ? ESCAPE '\\')"
+            )
+            params.extend([user, f"%{_escape_like(user)}%"])
+        where_sql = " AND ".join(where)
+
+        total_row = conn.execute(
+            f"SELECT count(*) FROM messages m WHERE {where_sql}", tuple(params)
+        ).fetchone()
+        total = int(total_row[0]) if total_row is not None else 0
+
+        sql = f"""
+            SELECT {_MESSAGE_COLUMNS}
+            FROM messages m
+            WHERE {where_sql}
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT ?
+        """
+        rows = _select_columns(conn, sql, (*params, limit))
+        rows.reverse()
+        return rows, total

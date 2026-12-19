@@ -88,6 +88,8 @@ def _enabled_config(tmp_path, **overrides):
         tool_timeout_seconds=float(values.get("CHAT_TOOL_TIMEOUT_SECONDS", 30)),
         steam_tools_enabled=values.get("CHAT_STEAM_TOOLS_ENABLED", "true").lower()
         in ("true", "1", "yes"),
+        archive_tools_enabled=values.get("CHAT_ARCHIVE_TOOLS_ENABLED", "true").lower()
+        in ("true", "1", "yes"),
         max_retries=int(values.get("CHAT_MAX_RETRIES", 2)),
     )
 
@@ -486,7 +488,7 @@ def test_generate_reply_executes_paint_tool(monkeypatch, tmp_path):
 
     executed: list[tuple[str, str, str]] = []
 
-    async def fake_execute_tool(name, arguments, user_key):
+    async def fake_execute_tool(name, arguments, user_key, **_kwargs):
         executed.append((name, arguments, user_key))
         return "图片已生成", b"PNGDATA"
 
@@ -806,7 +808,7 @@ def test_generate_reply_caps_tool_calls_per_round(monkeypatch, tmp_path):
             }
         return {"role": "assistant", "content": "完成"}
 
-    async def fake_execute_tool(name, arguments, user_key):
+    async def fake_execute_tool(name, arguments, user_key, **_kwargs):
         calls["tool"] += 1
         return "ok", None
 
@@ -838,7 +840,7 @@ def test_generate_reply_does_not_execute_tools_on_last_round(monkeypatch, tmp_pa
             ],
         }
 
-    async def fake_execute_tool(*_args):
+    async def fake_execute_tool(*_args, **_kwargs):
         executed.append(True)
         return "ok", None
 

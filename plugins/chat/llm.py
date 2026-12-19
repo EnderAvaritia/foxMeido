@@ -85,6 +85,16 @@ def _load_paint_config() -> Any | None:
         return None
 
 
+def _archive_tools_available() -> bool:
+    """消息归档已启用时，AI 对话才暴露归档查询工具。"""
+    try:
+        from plugins.message_archive import get_archive_config
+
+        return bool(get_archive_config().enabled)
+    except Exception:  # noqa: BLE001 - 归档模块缺失或配置异常不影响普通对话
+        return False
+
+
 def _paint_tool_spec() -> dict[str, Any]:
     """AI 对话可用的生图工具定义（兼容旧调用）。"""
     return {
@@ -172,6 +182,17 @@ def build_tool_registry(
             except Exception as exc:  # noqa: BLE001 - Steam 工具注册失败不影响对话
                 logger.warning("注册 Steam 工具失败: {}: {}", type(exc).__name__, exc)
 
+    archive_enabled = (
+        True if config is None else getattr(config, "archive_tools_enabled", True)
+    )
+    if archive_enabled and _archive_tools_available():
+        try:
+            from plugins.message_archive.tools import register_archive_tools
+
+            register_archive_tools(registry)
+        except Exception as exc:  # noqa: BLE001 - 归档工具注册失败不影响对话
+            logger.warning("注册消息归档工具失败: {}: {}", type(exc).__name__, exc)
+
     return registry
 
 
@@ -179,10 +200,15 @@ async def _execute_tool(
     name: str,
     arguments: str,
     user_key: str,
+    *,
+    session: str = "",
+    config: ChatConfig | None = None,
 ) -> tuple[str, bytes | None]:
     """执行一次工具调用，返回 (给模型的结果文本, 生成的图片二进制或 None)。"""
-    registry = build_tool_registry(user_key)
-    result = await registry.execute(name, arguments, ToolContext(user_key=user_key))
+    registry = build_tool_registry(user_key, session=session, config=config)
+    result = await registry.execute(
+        name, arguments, ToolContext(user_key=user_key, session=session)
+    )
     return result.text, (result.images[0] if result.images else None)
 
 
@@ -375,7 +401,11 @@ async def generate_reply(
                 total_calls += 1
                 try:
                     result_text, image_data = await _execute_tool(
-                        name, arguments, effective_user_key
+                        name,
+                        arguments,
+                        effective_user_key,
+                        session=session,
+                        config=config,
                     )
                 except Exception as exc:  # noqa: BLE001 - 单次工具异常不影响整轮回复
                     logger.warning(

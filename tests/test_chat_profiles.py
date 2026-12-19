@@ -267,7 +267,7 @@ def test_generate_reply_routes_tool_to_tool_profile_and_keeps_it_for_rounds(
             }
         return {"role": "assistant", "content": "完成"}
 
-    async def fake_execute_tool(_name, _arguments, _user_key):
+    async def fake_execute_tool(_name, _arguments, _user_key, **_kwargs):
         return "ok", None
 
     monkeypatch.setattr(llm, "call_llm", fake_call_llm)

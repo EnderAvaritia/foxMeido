@@ -38,6 +38,7 @@ def test_steam_tools_registered_with_specs():
 
 def test_build_tool_registry_registers_steam_tools(monkeypatch):
     monkeypatch.setattr(llm, "_load_paint_config", lambda: None)
+    monkeypatch.setattr(llm, "_archive_tools_available", lambda: False)
     registry = llm.build_tool_registry("u")
     names = [spec["function"]["name"] for spec in registry.specs()]
     assert names == [
