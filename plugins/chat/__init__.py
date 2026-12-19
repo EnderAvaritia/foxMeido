@@ -1,13 +1,13 @@
 """
 chat - 群聊 @ 兜底 AI 对话
 
-当群友通过 @机器人 或机器人昵称唤醒、且消息没有被任何插件响应时，
-进入 AI 对话流程。matcher 优先级设为 99（所有命令插件为 1~20 且 block=True），
-因此只有前面的插件都没有拦截时才轮到本插件。
+当群友通过 @机器人、机器人昵称或引用回复机器人消息唤醒，且消息没有被
+任何插件响应时，进入 AI 对话流程。matcher 优先级设为 99（所有命令插件为
+1~20 且 block=True），因此只有前面的插件都没有拦截时才轮到本插件。
 
-默认关闭（CHAT_ENABLED=false）；@ 唤醒与昵称唤醒也各有独立开关，
-默认都关闭，需显式开启 CHAT_WAKE_AT_ENABLED / CHAT_WAKE_NAME_ENABLED。
-配置见 plugins/chat/config.py / .env.example。
+默认关闭（CHAT_ENABLED=false）；@ / 昵称 / 回复唤醒各有独立开关，默认都
+关闭，需显式开启 CHAT_WAKE_AT_ENABLED / CHAT_WAKE_NAME_ENABLED /
+CHAT_WAKE_REPLY_ENABLED。配置见 plugins/chat/config.py / .env.example。
 
 模块结构：
     config.py  配置读取
@@ -28,6 +28,7 @@ from nonebot import on_message
 from nonebot.adapters import Event
 from nonebot.log import logger
 
+from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import SendError, image, markdown, receive, send, text
 
 from .config import get_chat_config
@@ -51,92 +52,97 @@ chat_fallback = on_message(rule=_chat_rule, priority=99, block=False)
 
 
 @chat_fallback.handle()
-async def handle_chat(event: Event) -> None:
+async def handle_chat(bot, event: Event) -> None:
     global _warned_not_ready
 
-    config = get_chat_config()
     received = receive(event)
     if received is None:
         return
 
-    question = clean_question(received.text)
-    if not question:
-        return
-
-    if not config.ready:
-        if not _warned_not_ready:
-            _warned_not_ready = True
-            logger.warning("CHAT_ENABLED=true 但 AI 对话配置不完整，已跳过")
-        return
-
-    if len(question) > config.max_input:
-        await send(
-            f"问题太长，请控制在 {config.max_input} 个字符以内。",
-            matcher=chat_fallback,
-            finish=True,
-        )
-        return
-
-    remaining = _chat_cooldowns.check(
-        str(received.user_id), config.user_cooldown_seconds
-    )
-    if remaining > 0:
-        await send(
-            f"⏳ 发言太快，请 {math.ceil(remaining)} 秒后再试。",
-            matcher=chat_fallback,
-            finish=True,
-        )
-        return
-
-    session = f"group-{received.group_id}"
-    quoted_text = extract_quoted_text(event)
-    image_urls = extract_image_urls(event)
-    if image_urls and not config.vision_enabled:
-        quoted_text = (
-            f"{quoted_text}\n\n[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
-            if quoted_text
-            else f"[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
-        )
-    reply_text = "❌ AI 回复失败，请稍后重试。"
-    images: list[bytes] = []
+    cleanup = await reaction_cleanup(bot, event)
     try:
-        semaphore = _chat_semaphores.get(config.max_concurrent)
-        async with semaphore:
-            async with _chat_session_locks.hold(session):
-                image_data_urls: list[str] = []
-                if config.vision_enabled and image_urls:
-                    image_data_urls = await load_image_data_urls(
-                        image_urls,
-                        max_images=config.vision_max_images,
-                        max_bytes=config.vision_max_image_bytes,
-                        timeout=config.vision_timeout_seconds,
-                    )
-                result = await generate_reply(
-                    config,
-                    session,
-                    received.nickname,
-                    question,
-                    user_key=str(received.user_id),
-                    quoted_text=quoted_text,
-                    image_data_urls=image_data_urls,
-                )
-        reply_text = result.text
-        images = result.images
-    except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
-        logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
+        config = get_chat_config()
+        question = clean_question(received.text)
+        if not question:
+            return
 
-    if config.markdown_enabled and reply_text and not images:
+        if not config.ready:
+            if not _warned_not_ready:
+                _warned_not_ready = True
+                logger.warning("CHAT_ENABLED=true 但 AI 对话配置不完整，已跳过")
+            return
+
+        if len(question) > config.max_input:
+            await send(
+                f"问题太长，请控制在 {config.max_input} 个字符以内。",
+                matcher=chat_fallback,
+                finish=True,
+            )
+            return
+
+        remaining = _chat_cooldowns.check(
+            str(received.user_id), config.user_cooldown_seconds
+        )
+        if remaining > 0:
+            await send(
+                f"⏳ 发言太快，请 {math.ceil(remaining)} 秒后再试。",
+                matcher=chat_fallback,
+                finish=True,
+            )
+            return
+
+        session = f"group-{received.group_id}"
+        quoted_text = extract_quoted_text(event)
+        image_urls = extract_image_urls(event)
+        if image_urls and not config.vision_enabled:
+            quoted_text = (
+                f"{quoted_text}\n\n[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
+                if quoted_text
+                else f"[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
+            )
+        reply_text = "❌ AI 回复失败，请稍后重试。"
+        images: list[bytes] = []
         try:
-            await send(markdown(reply_text), matcher=chat_fallback, finish=True)
-        except SendError:
-            await send(text(reply_text), matcher=chat_fallback, finish=True)
-        return
+            semaphore = _chat_semaphores.get(config.max_concurrent)
+            async with semaphore:
+                async with _chat_session_locks.hold(session):
+                    image_data_urls: list[str] = []
+                    if config.vision_enabled and image_urls:
+                        image_data_urls = await load_image_data_urls(
+                            image_urls,
+                            max_images=config.vision_max_images,
+                            max_bytes=config.vision_max_image_bytes,
+                            timeout=config.vision_timeout_seconds,
+                        )
+                    result = await generate_reply(
+                        config,
+                        session,
+                        received.nickname,
+                        question,
+                        user_key=str(received.user_id),
+                        quoted_text=quoted_text,
+                        image_data_urls=image_data_urls,
+                    )
+            reply_text = result.text
+            images = result.images
+        except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
+            logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
 
-    message = text("")
-    if reply_text:
-        message += text(reply_text)
-    for index, data in enumerate(images):
-        if reply_text or index > 0:
-            message += text("\n")
-        message += image(raw=data)
-    await send(message, matcher=chat_fallback, finish=True)
+        if config.markdown_enabled and reply_text and not images:
+            try:
+                await send(markdown(reply_text), matcher=chat_fallback, finish=True)
+            except SendError:
+                await send(text(reply_text), matcher=chat_fallback, finish=True)
+            return
+
+        message = text("")
+        if reply_text:
+            message += text(reply_text)
+        for index, data in enumerate(images):
+            if reply_text or index > 0:
+                message += text("\n")
+            message += image(raw=data)
+        await send(message, matcher=chat_fallback, finish=True)
+    finally:
+        if cleanup:
+            await cleanup()

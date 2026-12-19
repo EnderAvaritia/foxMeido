@@ -849,3 +849,34 @@ def test_generate_reply_does_not_execute_tools_on_last_round(monkeypatch, tmp_pa
     assert result.text == "直接回答"
     assert executed == []
     assert seen_tools == [None]
+
+
+def test_handle_chat_adds_and_removes_reaction(monkeypatch, tmp_path):
+    import plugins.chat as chat_plugin
+
+    config = _enabled_config(tmp_path, CHAT_USER_COOLDOWN_SECONDS="0")
+    calls: list[str] = []
+
+    async def fake_cleanup(bot, event):
+        calls.append("add")
+
+        async def remove():
+            calls.append("remove")
+
+        return remove
+
+    async def fake_generate_reply(*args, **kwargs):
+        calls.append("generate")
+        return SimpleNamespace(text="你好", images=[])
+
+    async def fake_send(message, **kwargs):
+        calls.append("send")
+        return True
+
+    monkeypatch.setattr(chat_plugin, "reaction_cleanup", fake_cleanup)
+    monkeypatch.setattr(chat_plugin, "get_chat_config", lambda: config)
+    monkeypatch.setattr(chat_plugin, "generate_reply", fake_generate_reply)
+    monkeypatch.setattr(chat_plugin, "send", fake_send)
+
+    asyncio.run(chat_plugin.handle_chat(object(), _event(user_id=55555)))
+    assert calls == ["add", "generate", "send", "remove"]
