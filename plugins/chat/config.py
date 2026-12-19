@@ -5,6 +5,7 @@ config.py - AI 对话配置
     CHAT_ENABLED          是否启用（默认 false）
     CHAT_WAKE_AT_ENABLED  群聊 @机器人 唤醒（默认 false）
     CHAT_WAKE_NAME_ENABLED 群聊以 NICKNAME 中的昵称开头唤醒（默认 false）
+    CHAT_WAKE_REPLY_ENABLED 群聊引用回复机器人消息时唤醒（默认 false）
     CHAT_API_BASE         OpenAI-compatible API 地址（默认 https://api.openai.com/v1）
     CHAT_API_KEY          API Key（启用时必填）
     CHAT_MODEL            模型名（默认 gpt-4o-mini）
@@ -123,6 +124,7 @@ class ChatConfig:
     tool_api_key: str = ""
     tool_model: str = ""
     tool_supports_vision: bool = False
+    wake_reply_enabled: bool = False
 
     @property
     def ready(self) -> bool:
@@ -356,6 +358,7 @@ def get_chat_config() -> ChatConfig:
         enabled=_env_bool("CHAT_ENABLED", "false"),
         wake_at_enabled=_env_bool("CHAT_WAKE_AT_ENABLED", "false"),
         wake_name_enabled=_env_bool("CHAT_WAKE_NAME_ENABLED", "false"),
+        wake_reply_enabled=_env_bool("CHAT_WAKE_REPLY_ENABLED", "false"),
         api_base=api_base,
         api_key=api_key,
         model=model,
