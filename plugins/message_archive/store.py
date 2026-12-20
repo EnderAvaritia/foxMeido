@@ -352,6 +352,47 @@ def find_recent_media_message(
         return None
 
 
+def find_recent_file_message(
+    db_path: str,
+    chat_id: str,
+    *,
+    user_id: int,
+    before_time: float,
+    after_time: float,
+    limit: int = 20,
+) -> dict[str, Any] | None:
+    """返回当前会话、同一发送者在时间窗口内最新的带文件消息（含原始消息段）。"""
+    limit = max(1, min(int(limit), 100))
+    conn, _ = _connection(db_path)
+    with closing(conn):
+        sql = f"""
+            SELECT {_MESSAGE_COLUMNS}, m.segments_json
+            FROM messages m
+            WHERE m.chat_id = ?
+              AND m.user_id = ?
+              AND m.created_at < ?
+              AND m.created_at >= ?
+              AND m.segments_json IS NOT NULL
+              AND m.segments_json != ''
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT ?
+        """
+        rows = _select_columns(
+            conn,
+            sql,
+            (chat_id, int(user_id), float(before_time), float(after_time), limit),
+        )
+        for row in rows:
+            segments = _parse_segments(row.pop("segments_json", None))
+            if any(
+                str(segment.get("type") or "") == "file"
+                for segment in segments
+            ):
+                row["segments"] = segments
+                return row
+        return None
+
+
 def list_messages_between(
     db_path: str,
     chat_id: str,

@@ -364,21 +364,43 @@ def build_user_content(
     question: str,
     *,
     quoted_text: str = "",
+    file_context: str = "",
+    file_summary: str = "",
     image_data_urls: list[str] | None = None,
 ) -> tuple[str | list[dict[str, Any]], str]:
-    """返回 (发送给模型的内容, 写入历史的纯文本)。"""
+    """返回 (发送给模型的内容, 写入历史的纯文本)。
+
+    文件正文只进入模型当轮输入，历史中仅记录附件摘要，避免把大段文件内容
+    永久写入对话历史。
+    """
     base = f"{speaker}: {question}" if speaker else question
+    plain_parts: list[str] = []
+    stored_parts: list[str] = []
     if quoted_text:
-        plain = f"[引用消息]\n{quoted_text}\n\n[当前问题]\n{base}"
+        block = f"[引用消息]\n{quoted_text}"
+        plain_parts.append(block)
+        stored_parts.append(block)
+    if file_context:
+        plain_parts.append(f"[用户发送的文件]\n{file_context}")
+    if file_summary:
+        stored_parts.append(file_summary)
+    if plain_parts:
+        plain = "\n\n".join([*plain_parts, f"[当前问题]\n{base}"])
     else:
         plain = base
+    if stored_parts:
+        stored = "\n\n".join([*stored_parts, f"[当前问题]\n{base}"])
+    else:
+        stored = base
+
     image_data_urls = image_data_urls or []
     if not image_data_urls:
-        return plain, plain
+        return plain, stored
 
     text_with_images = f"{plain}\n[附带 {len(image_data_urls)} 张图片]"
+    stored_with_images = f"{stored}\n[附带 {len(image_data_urls)} 张图片]"
     content: list[dict[str, Any]] = [{"type": "text", "text": text_with_images}]
     content.extend(
         {"type": "image_url", "image_url": {"url": url}} for url in image_data_urls
     )
-    return content, text_with_images
+    return content, stored_with_images

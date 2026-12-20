@@ -35,6 +35,13 @@ config.py - AI 对话配置
     CHAT_VISION_MAX_IMAGES 单条消息最多携带的图片数（默认 2）
     CHAT_VISION_MAX_IMAGE_BYTES 单张图片最大字节数（默认 5 MiB）
     CHAT_VISION_TIMEOUT_SECONDS 图片下载超时秒数（默认 15）
+    CHAT_FILE_ENABLED     是否读取用户发送的文件（文本/代码/DOCX，可选 PDF，默认 true）
+    CHAT_FILE_MAX_FILES   单条消息最多读取的文件数（默认 2，最大 4）
+    CHAT_FILE_MAX_BYTES   单个文件最大字节数（默认 2 MiB）
+    CHAT_FILE_MAX_CHARS   单条消息注入模型的文件文本总字符上限（默认 12000）
+    CHAT_FILE_TIMEOUT_SECONDS 文件下载超时秒数（默认 15）
+    CHAT_FILE_SEND_ENABLED 是否允许 AI 生成文件并上传发送（默认 true）
+    CHAT_FILE_SEND_MAX_BYTES 单个生成文件最大字节数（默认 256 KiB）
     CHAT_ALLOW_GROUPS     允许的群号，逗号分隔（留空 = 所有群）
     CHAT_DB_PATH          对话历史 SQLite 路径（默认 data/db/chat.db）
 
@@ -142,6 +149,13 @@ class ChatConfig:
     tool_supports_vision: bool = False
     wake_reply_enabled: bool = False
     max_retries: int = 2
+    file_read_enabled: bool = True
+    file_max_files: int = 2
+    file_max_bytes: int = 2 * 1024 * 1024
+    file_max_chars: int = 12000
+    file_timeout_seconds: float = 15.0
+    file_send_enabled: bool = True
+    file_send_max_bytes: int = 256 * 1024
 
     @property
     def ready(self) -> bool:
@@ -438,6 +452,27 @@ def get_chat_config() -> ChatConfig:
         ),
         vision_timeout_seconds=_float_env(
             "CHAT_VISION_TIMEOUT_SECONDS", 15.0, minimum=1.0, maximum=60.0
+        ),
+        file_read_enabled=_env_bool("CHAT_FILE_ENABLED", "true"),
+        file_max_files=_int_env("CHAT_FILE_MAX_FILES", 2, minimum=1, maximum=4),
+        file_max_bytes=_int_env(
+            "CHAT_FILE_MAX_BYTES",
+            2 * 1024 * 1024,
+            minimum=1024,
+            maximum=20 * 1024 * 1024,
+        ),
+        file_max_chars=_int_env(
+            "CHAT_FILE_MAX_CHARS", 12000, minimum=500, maximum=100000
+        ),
+        file_timeout_seconds=_float_env(
+            "CHAT_FILE_TIMEOUT_SECONDS", 15.0, minimum=1.0, maximum=60.0
+        ),
+        file_send_enabled=_env_bool("CHAT_FILE_SEND_ENABLED", "true"),
+        file_send_max_bytes=_int_env(
+            "CHAT_FILE_SEND_MAX_BYTES",
+            256 * 1024,
+            minimum=1024,
+            maximum=5 * 1024 * 1024,
         ),
         vision_api_base=vision_base,
         vision_api_key=vision_key,

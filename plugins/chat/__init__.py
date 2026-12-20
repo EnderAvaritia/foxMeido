@@ -31,7 +31,16 @@ from nonebot.adapters import Event
 from nonebot.log import logger
 
 from plugins.message_reaction import reaction_cleanup
-from plugins.protocol import SendError, image, markdown, receive, send, text
+from plugins.protocol import (
+    FileAttachment,
+    SendError,
+    image,
+    markdown,
+    receive,
+    send,
+    send_file,
+    text,
+)
 from plugins.protocol.media import (
     event_segments,
     image_segments,
@@ -48,6 +57,11 @@ from .context import (
     image_bytes_to_data_urls,
     load_image_data_urls,
     load_image_link_bytes,
+)
+from .files import (
+    incoming_file_segments,
+    load_incoming_files,
+    load_recent_file_contexts,
 )
 from .gate import clean_question, eligible_for_chat
 from .history_images import (
@@ -72,6 +86,29 @@ async def _chat_rule(event: Event) -> bool:
 chat_fallback = on_message(rule=_chat_rule, priority=99, block=False)
 
 
+async def _send_generated_files(
+    files: list[FileAttachment], chat_ref, bot
+) -> bool:
+    """依次上传 AI 生成的文件；任一失败时记录日志并返回 False。"""
+    all_sent = True
+    for attachment in files:
+        try:
+            sent = await send_file(attachment, target=chat_ref, bot=bot)
+        except Exception as exc:  # noqa: BLE001 - 文件发送失败不影响后续文件
+            logger.warning(
+                "发送生成文件失败 name={}: {}: {}",
+                attachment.name,
+                type(exc).__name__,
+                exc,
+            )
+            all_sent = False
+            continue
+        if not sent:
+            logger.warning("发送生成文件失败 name={}: 无可用 Bot", attachment.name)
+            all_sent = False
+    return all_sent
+
+
 @chat_fallback.handle()
 async def handle_chat(bot, event: Event) -> None:
     global _warned_not_ready
@@ -86,17 +123,31 @@ async def handle_chat(bot, event: Event) -> None:
         question = clean_question(received.text)
         own_image_urls = extract_current_image_urls(event)
         image_urls = extract_image_urls(event)
+        incoming_files = (
+            incoming_file_segments(event) if config.file_read_enabled else []
+        )
         if not question:
-            has_media = bool(
+            has_image = bool(
                 image_urls
                 or image_segments(event_segments(event))
                 or image_segments(reply_segments(event))
             )
-            if not has_media:
+            has_file = bool(incoming_files)
+            if not (has_image or has_file):
                 return
-            # 纯图片唤醒时给模型一个默认问题
-            image_count = len(own_image_urls) or len(image_urls)
-            question = "请看这张图片" if image_count <= 1 else "请看这些图片"
+            if has_image and has_file:
+                question = "请阅读这条消息中的图片和文件"
+            elif has_file:
+                # 纯文件唤醒时给模型一个默认问题
+                question = (
+                    "请阅读这个文件"
+                    if len(incoming_files) <= 1
+                    else "请阅读这些文件"
+                )
+            else:
+                # 纯图片唤醒时给模型一个默认问题
+                image_count = len(own_image_urls) or len(image_urls)
+                question = "请看这张图片" if image_count <= 1 else "请看这些图片"
 
         if not config.ready:
             if not _warned_not_ready:
@@ -154,6 +205,7 @@ async def handle_chat(bot, event: Event) -> None:
         linked_image_bytes = [content for content, _ in linked_images]
         reply_text = "❌ AI 回复失败，请稍后重试。"
         images: list[bytes] = list(linked_image_bytes)
+        generated_files: list[FileAttachment] = []
         try:
             semaphore = _chat_semaphores.get(config.max_concurrent)
             async with semaphore:
@@ -246,6 +298,48 @@ async def handle_chat(bot, event: Event) -> None:
                                     linked_images[:remaining]
                                 )
                             )
+                    file_context = ""
+                    file_summary = ""
+                    if config.file_read_enabled and incoming_files:
+                        try:
+                            file_context, file_summary = (
+                                await load_incoming_files(
+                                    bot,
+                                    event,
+                                    chat_ref,
+                                    max_files=config.file_max_files,
+                                    max_bytes=config.file_max_bytes,
+                                    max_chars=config.file_max_chars,
+                                    timeout=config.file_timeout_seconds,
+                                )
+                            )
+                        except Exception as exc:  # noqa: BLE001 - 文件读取失败不影响对话
+                            logger.warning(
+                                "读取用户文件失败: {}: {}",
+                                type(exc).__name__,
+                                exc,
+                            )
+                    elif config.file_read_enabled:
+                        try:
+                            file_context, file_summary = (
+                                await load_recent_file_contexts(
+                                    bot,
+                                    chat=chat_ref,
+                                    chat_id=chat_id,
+                                    user_id=received.user_id,
+                                    question=question,
+                                    max_files=config.file_max_files,
+                                    max_bytes=config.file_max_bytes,
+                                    max_chars=config.file_max_chars,
+                                    timeout=config.file_timeout_seconds,
+                                )
+                            )
+                        except Exception as exc:  # noqa: BLE001 - 近期文件恢复失败不影响对话
+                            logger.warning(
+                                "恢复近期文件失败: {}: {}",
+                                type(exc).__name__,
+                                exc,
+                            )
                     result = await generate_reply(
                         config,
                         session,
@@ -253,11 +347,14 @@ async def handle_chat(bot, event: Event) -> None:
                         question,
                         user_key=str(received.user_id),
                         quoted_text=quoted_text,
+                        file_context=file_context,
+                        file_summary=file_summary,
                         image_data_urls=image_data_urls,
                         bot=bot,
                     )
             reply_text = result.text
             images = linked_image_bytes + result.images
+            generated_files = list(getattr(result, "files", []) or [])
         except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
             logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
 
@@ -271,14 +368,42 @@ async def handle_chat(bot, event: Event) -> None:
         ):
             rendered = await render_markdown_image(reply_text)
             if rendered:
-                await send(image(raw=rendered), matcher=chat_fallback, finish=True)
+                await send(
+                    image(raw=rendered),
+                    matcher=chat_fallback,
+                    finish=not generated_files,
+                )
+                if generated_files:
+                    ok = await _send_generated_files(
+                        generated_files, chat_ref, bot
+                    )
+                    if not ok:
+                        await send(
+                            text("文件发送失败，请稍后重试。"),
+                            matcher=chat_fallback,
+                        )
                 return
 
         if config.markdown_enabled and reply_text and not images:
             try:
-                await send(markdown(reply_text), matcher=chat_fallback, finish=True)
+                await send(
+                    markdown(reply_text),
+                    matcher=chat_fallback,
+                    finish=not generated_files,
+                )
             except SendError:
-                await send(text(reply_text), matcher=chat_fallback, finish=True)
+                await send(
+                    text(reply_text),
+                    matcher=chat_fallback,
+                    finish=not generated_files,
+                )
+            if generated_files:
+                ok = await _send_generated_files(generated_files, chat_ref, bot)
+                if not ok:
+                    await send(
+                        text("文件发送失败，请稍后重试。"),
+                        matcher=chat_fallback,
+                    )
             return
 
         message = text("")
@@ -288,7 +413,14 @@ async def handle_chat(bot, event: Event) -> None:
             if reply_text or index > 0:
                 message += text("\n")
             message += image(raw=data)
-        await send(message, matcher=chat_fallback, finish=True)
+        await send(message, matcher=chat_fallback, finish=not generated_files)
+        if generated_files:
+            ok = await _send_generated_files(generated_files, chat_ref, bot)
+            if not ok:
+                await send(
+                    text("文件发送失败，请稍后重试。"),
+                    matcher=chat_fallback,
+                )
     finally:
         if cleanup:
             await cleanup()

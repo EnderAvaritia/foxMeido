@@ -16,6 +16,7 @@ import httpx
 from nonebot.log import logger
 
 from plugins.env_utils import get_httpx_proxy
+from plugins.protocol import FileAttachment
 
 from .config import ChatConfig, LLMProfile
 from .context import build_user_content
@@ -37,10 +38,11 @@ _RETRYABLE_STATUS_CODES = frozenset(
 
 @dataclass
 class ChatResult:
-    """一次对话的结果：最终文本 + 附带图片。"""
+    """一次对话的结果：最终文本 + 附带图片 + 附带文件。"""
 
     text: str
     images: list[bytes] = field(default_factory=list)
+    files: list[FileAttachment] = field(default_factory=list)
 
 
 def build_messages(
@@ -193,6 +195,13 @@ def build_tool_registry(
         except Exception as exc:  # noqa: BLE001 - 归档工具注册失败不影响对话
             logger.warning("注册消息归档工具失败: {}: {}", type(exc).__name__, exc)
 
+    try:
+        from .files import register_file_tools
+
+        register_file_tools(registry, config)
+    except Exception as exc:  # noqa: BLE001 - 文件发送工具注册失败不影响对话
+        logger.warning("注册文件发送工具失败: {}: {}", type(exc).__name__, exc)
+
     return registry
 
 
@@ -217,18 +226,21 @@ async def _run_tool(
 
 
 class _ToolExecution(tuple):
-    """兼容旧 (text, image) 返回值的元组，同时携带供模型查看的图片。"""
+    """兼容旧 (text, image) 返回值的元组，同时携带模型图片与出站文件。"""
 
     model_images: list[str]
+    files: list[FileAttachment]
 
     def __new__(
         cls,
         text: str,
         image: bytes | None,
         model_images: list[str] | None = None,
+        files: list[FileAttachment] | None = None,
     ) -> "_ToolExecution":
         instance = super().__new__(cls, (text, image))
         instance.model_images = list(model_images or [])
+        instance.files = list(files or [])
         return instance
 
 
@@ -254,6 +266,7 @@ async def _execute_tool(
         result.text,
         result.images[0] if result.images else None,
         result.model_images,
+        result.files,
     )
 
 
@@ -352,10 +365,12 @@ async def generate_reply(
     *,
     user_key: str | None = None,
     quoted_text: str = "",
+    file_context: str = "",
+    file_summary: str = "",
     image_data_urls: list[str] | None = None,
     bot: Any | None = None,
 ) -> ChatResult:
-    """生成一次回复（支持引用/图片上下文与工具调用），并在成功后写入会话历史。"""
+    """生成一次回复（支持引用/图片/文件上下文与工具调用），并写入会话历史。"""
     if not config.ready:
         raise RuntimeError("AI 对话配置不完整：请设置 CHAT_API_KEY / CHAT_MODEL / CHAT_API_BASE")
 
@@ -375,6 +390,8 @@ async def generate_reply(
         speaker,
         question,
         quoted_text=quoted_text,
+        file_context=file_context,
+        file_summary=file_summary,
         image_data_urls=image_data_urls,
     )
     messages: list[dict[str, Any]] = build_messages(config, history, user_content)
@@ -407,6 +424,7 @@ async def generate_reply(
     total_budget = effective_rounds * max_calls
     total_calls = 0
     images: list[bytes] = []
+    files: list[FileAttachment] = []
     reply_text = ""
     inline_images_used = len(image_data_urls or [])
 
@@ -446,6 +464,7 @@ async def generate_reply(
                 result_text = "超过单轮工具调用上限，已跳过"
                 image_data = None
                 model_images: list[str] = []
+                tool_files: list[FileAttachment] = []
             else:
                 total_calls += 1
                 try:
@@ -461,6 +480,7 @@ async def generate_reply(
                     model_images = list(
                         getattr(execution, "model_images", []) or []
                     )
+                    tool_files = list(getattr(execution, "files", []) or [])
                 except Exception as exc:  # noqa: BLE001 - 单次工具异常不影响整轮回复
                     logger.warning(
                         "工具调用异常 name={} error={}: {}",
@@ -471,9 +491,12 @@ async def generate_reply(
                     result_text = f"工具执行失败（{type(exc).__name__}）"
                     image_data = None
                     model_images = []
+                    tool_files = []
 
             if image_data:
                 images.append(image_data)
+            if tool_files:
+                files.extend(tool_files)
             messages.append(
                 {
                     "role": "tool",
@@ -508,10 +531,22 @@ async def generate_reply(
             )
 
     if not reply_text:
-        reply_text = "图片已生成。" if images else "（没有返回内容）"
+        if images:
+            reply_text = "图片已生成。"
+        elif files:
+            reply_text = "文件已生成，请查收。"
+        else:
+            reply_text = "（没有返回内容）"
     reply_text = truncate_reply(reply_text, config.max_output)
 
-    stored_assistant = reply_text or ("（已生成图片）" if images else "（无回复）")
+    if reply_text:
+        stored_assistant = reply_text
+    elif files:
+        stored_assistant = "（已生成文件）"
+    elif images:
+        stored_assistant = "（已生成图片）"
+    else:
+        stored_assistant = "（无回复）"
     try:
         await asyncio.to_thread(
             append_history,
@@ -522,4 +557,4 @@ async def generate_reply(
     except Exception as exc:  # noqa: BLE001 - 历史写入失败不能丢弃已生成的回复
         logger.warning("保存对话历史失败（不影响本次回复）: {}: {}", type(exc).__name__, exc)
 
-    return ChatResult(text=reply_text, images=images)
+    return ChatResult(text=reply_text, images=images, files=files)

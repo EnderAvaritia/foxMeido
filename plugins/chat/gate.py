@@ -17,6 +17,7 @@ from plugins.protocol.media import event_segments, image_segments, reply_segment
 
 from .config import ChatConfig
 from .context import extract_image_urls
+from .files import incoming_file_segments
 
 
 def clean_question(raw: str) -> str:
@@ -220,11 +221,14 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
     if clean_question(received.text):
         return True
     # 纯图片消息（如 @机器人 + 图片或引用图片）在启用图片理解时也应触发
-    if not config.vision_enabled:
-        return False
-    if extract_image_urls(event):
-        return True
-    return bool(
-        image_segments(event_segments(event))
+    has_image = bool(
+        extract_image_urls(event)
+        or image_segments(event_segments(event))
         or image_segments(reply_segments(event))
     )
+    if has_image and config.vision_enabled:
+        return True
+    # 纯文件消息（如 @机器人 + 文件或引用文件）在启用文件读取时也应触发
+    if config.file_read_enabled and incoming_file_segments(event):
+        return True
+    return False

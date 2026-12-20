@@ -21,6 +21,12 @@ NoneBot 会因 self_id 重复抛 RuntimeError。迁移期请用 PROTOCOL_PRIMARY
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import os
+import re
+import uuid
+from pathlib import Path
 from typing import Any, NoReturn
 
 from nonebot import get_bots
@@ -31,7 +37,12 @@ from plugins.env_utils import _read_dotenv
 
 from .errors import is_send_exception, wrap_send_error
 from .identity import ChatRef, receive
-from .messaging import MessageLike, export
+from .messaging import FileAttachment, MessageLike, export
+
+_PROJECT_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
+_INVALID_FILE_NAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
 
 _ADAPTER_ALIASES = {
     "onebot": "OneBot V11",
@@ -203,6 +214,117 @@ async def reject(
 
     try:
         await matcher.reject(await export(message, bot), **kwargs)
+    except Exception as exc:
+        if is_send_exception(exc):
+            raise wrap_send_error(exc) from exc
+        raise
+
+
+def _safe_attachment_name(name: str) -> str:
+    raw = str(name or "").replace("\\", "/").split("/")[-1].strip()
+    raw = _INVALID_FILE_NAME_CHARS.sub("", raw).strip(" .")
+    if len(raw) > 120:
+        suffix = Path(raw).suffix[:16]
+        raw = raw[: 120 - len(suffix)] + suffix
+    return raw or "file.bin"
+
+
+async def _write_outgoing_file(name: str, data: bytes) -> Path:
+    directory = Path(_PROJECT_ROOT) / "data" / "tmp" / "outgoing_files"
+    await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
+    path = directory / f"{uuid.uuid4().hex}_{name}"
+    await asyncio.to_thread(path.write_bytes, data)
+    return path
+
+
+async def send_file(
+    attachment: FileAttachment,
+    *,
+    event: Any | None = None,
+    target: ChatRef | None = None,
+    bot: Any | None = None,
+    adapter: str | None = None,
+    self_id: str | None = None,
+) -> bool:
+    """向指定聊天上传/发送文件（OneBot V11 群文件/私聊文件，Milky 文件上传）。
+
+    文件会作为独立消息发送，不附带文本；需要文字说明时请先用 ``send`` 发送。
+    无法确定 Bot 或协议端不支持时返回 False。
+    """
+    received = receive(event) if event is not None else None
+    ref = target or (received.chat if received is not None else None)
+    if ref is None:
+        raise ValueError("send_file() 需要 event 或 target")
+
+    active_bot = bot or select_bot(adapter=adapter, self_id=self_id)
+    if active_bot is None:
+        logger.warning(
+            "没有可用的 Bot 发送{}文件 (target={}, adapter={}, self_id={})",
+            "群" if ref.scene == "group" else "私聊",
+            ref.peer_id,
+            adapter,
+            self_id,
+        )
+        return False
+
+    name = _safe_attachment_name(attachment.name)
+    data = bytes(attachment.data)
+    if not data:
+        raise ValueError("send_file() 文件内容不能为空")
+
+    try:
+        protocol = adapter_name(active_bot)
+        if protocol == "Milky":
+            if ref.scene == "group":
+                await active_bot.upload_group_file(
+                    group_id=int(ref.peer_id), raw=data, file_name=name
+                )
+            else:
+                await active_bot.upload_private_file(
+                    user_id=int(ref.peer_id), raw=data, file_name=name
+                )
+            return True
+        if protocol == "OneBot V11":
+            api = (
+                "upload_group_file"
+                if ref.scene == "group"
+                else "upload_private_file"
+            )
+            target_key = "group_id" if ref.scene == "group" else "user_id"
+            target_payload: dict[str, Any] = {target_key: int(ref.peer_id)}
+            # 优先 base64 直传，兼容 NapCat 运行在 Docker/其他主机、读不到
+            # 机器人本机路径的情况；部分 OneBot 实现不支持时再回退本地文件。
+            try:
+                await active_bot.call_api(
+                    api,
+                    **target_payload,
+                    file="base64://" + base64.b64encode(data).decode("ascii"),
+                    name=name,
+                )
+                return True
+            except Exception as first_exc:  # noqa: BLE001 - 回退本地文件再试
+                logger.debug(
+                    "OneBot base64 上传文件失败，回退本地路径 name={}: {}: {}",
+                    name,
+                    type(first_exc).__name__,
+                    first_exc,
+                )
+                path = await _write_outgoing_file(name, data)
+                try:
+                    await active_bot.call_api(
+                        api,
+                        **target_payload,
+                        file=str(path),
+                        name=name,
+                    )
+                finally:
+                    try:
+                        await asyncio.to_thread(path.unlink, missing_ok=True)
+                    except OSError as exc:
+                        logger.warning("清理待发送文件失败 {}: {}", path, exc)
+            return True
+        logger.warning("未知适配器 {}，无法发送文件", protocol)
+        return False
     except Exception as exc:
         if is_send_exception(exc):
             raise wrap_send_error(exc) from exc

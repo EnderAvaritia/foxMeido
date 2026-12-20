@@ -9,6 +9,8 @@ from typing import Any, Awaitable, Callable
 
 from nonebot.log import logger
 
+from plugins.protocol import FileAttachment
+
 _MAX_TOOL_RESULT_CHARS = 4000
 
 
@@ -24,11 +26,12 @@ class ToolContext:
 
 @dataclass
 class ToolResult:
-    """工具执行结果：文本 + 可选的随回复发送图片 + 供模型查看的图片 data URL。"""
+    """工具执行结果：文本 + 随回复发送的图片/文件 + 供模型查看的图片 data URL。"""
 
     text: str
     images: list[bytes] = field(default_factory=list)
     model_images: list[str] = field(default_factory=list)
+    files: list[FileAttachment] = field(default_factory=list)
 
 
 ToolHandler = Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
@@ -146,4 +149,5 @@ class ToolRegistry:
             text=text,
             images=list(result.images),
             model_images=list(result.model_images),
+            files=list(result.files),
         )

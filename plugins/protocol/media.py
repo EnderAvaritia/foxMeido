@@ -11,6 +11,7 @@ from typing import Any
 from nonebot.log import logger
 
 IMAGE_SEGMENT_TYPES = frozenset({"image", "mface"})
+FILE_SEGMENT_TYPES = frozenset({"file"})
 _MEDIA_MARKERS = {
     "face": "[表情]",
     "record": "[语音]",
@@ -167,6 +168,16 @@ def is_image_segment(segment: Any) -> bool:
 def image_segments(segments: list[Any]) -> list[dict[str, Any]]:
     """返回消息中的图片段（保持原顺序）。"""
     return [segment for segment in segments if is_image_segment(segment)]
+
+
+def is_file_segment(segment: Any) -> bool:
+    seg_type, _ = segment_parts(segment)
+    return seg_type in FILE_SEGMENT_TYPES
+
+
+def file_segments(segments: list[Any]) -> list[dict[str, Any]]:
+    """返回消息中的文件段（保持原顺序）。"""
+    return [segment for segment in segments if is_file_segment(segment)]
 
 
 def _http_url(value: Any) -> str:

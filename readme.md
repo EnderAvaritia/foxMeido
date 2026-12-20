@@ -426,6 +426,8 @@ python scripts/fix_curator_db.py
 - 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
 - 同时开启消息归档（`MESSAGE_ARCHIVE_ENABLED=true`）时，向模型提供当前会话的归档只读工具：`chat_read_messages`（按日期读取，默认今天，可按昵称/QQ 过滤）、`chat_search_messages`（关键词搜索）、`chat_get_message`（按 `message_id` 查发送者、内容与图片数量）、`chat_get_message_image`（读取某条历史消息中的图片并作为多模态输入交给模型查看）；可用 `CHAT_ARCHIVE_TOOLS_ENABLED=false` 关闭。工具只能访问当前群聊/私聊，不能跨会话查询。归档会保存消息的原始消息段（图片消息记录为 `[图片]` 并保留图片段），便于之后按消息 ID 找回图片
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）。引用回复历史图片消息时，会从适配器 Reply、归档原始消息段或平台 `get_msg`/`get_message` 回源取图，链接失效时通过 `get_image` / `get_resource_temp_url` 刷新；未引用但文本像是在追问近期图片（如“看看刚才那张图”“这张图是什么”“小喵，描述一下我刚刚发的图”“翻译一下图上的文字”“评价一下刚才那张照片”）时，会在开启消息归档的前提下找回同一发送者 5 分钟内最近一条带图片的消息；也可通过 `chat_get_message_image` 按消息 ID 查看任意归档历史图片
+- 支持读取用户发送的文件：开启 `CHAT_FILE_ENABLED=true`（默认开启）后，当前消息或引用消息中的 `file` 段会通过消息直链或平台接口（Milky `get_group_file_download_url` / `get_private_file_download_url`，OneBot `get_file` / `get_group_file_url` / `get_private_file_url`）下载并在内存中提取文本，支持常见文本/代码文件、DOCX，安装 `pypdf` 后可读取 PDF；单条消息最多读取 `CHAT_FILE_MAX_FILES` 个文件、单文件不超过 `CHAT_FILE_MAX_BYTES`，注入模型的总字符数不超过 `CHAT_FILE_MAX_CHARS`（默认 12000，超出截断）。文件正文只进入当轮模型输入，对话历史仅记录 `[附带 N 个文件: ...]` 摘要；纯文件消息配合 `@机器人` 也可唤醒对话。若文件先单独发出、随后再 `@机器人` 追问“看看刚才的文件”（开启 `MESSAGE_ARCHIVE_ENABLED=true` 时），会像近期图片追问一样，从归档找回同一发送者 5 分钟内最近一条带文件的消息。二进制文件或不支持的格式会告知模型无法读取，不会下载到磁盘保存
+- 支持让 AI 生成文件并发送到 QQ：开启 `CHAT_FILE_SEND_ENABLED=true`（默认开启）后，对话模型可使用 `chat_send_file` 工具创建 `.py` / `.txt` / `.md` / `.json` 等文本文件，由协议层通过 OneBot `upload_group_file` / `upload_private_file`（优先 `base64://` 直传，兼容 NapCat 运行在 Docker/其他主机；实现不支持时回退本地临时文件并在发送后清理）或 Milky `upload_group_file` / `upload_private_file` 上传。例如“写个 Python 脚本并把文件发我”。只能发送文本类扩展名，单个文件不超过 `CHAT_FILE_SEND_MAX_BYTES`（默认 256 KiB）
 - 入站的 Milky `markdown` 消息段会被提取文本，用于引用摘要、对话与消息归档；设置 `CHAT_MARKDOWN_ENABLED=true` 后，AI 的纯文本回复会尝试以 Milky 原生 Markdown 发送，其他协议或发送失败时自动降级为纯文本（含图片回复保持文本+图片）
 - 设置 `CHAT_MARKDOWN_IMAGE_ENABLED=true` 后，仅当 AI 回复超过 `CHAT_MARKDOWN_IMAGE_MIN_CHARS`（默认 800 字符）的长文，或包含表格、围栏代码块时，才用 Playwright 在本地渲染为 PNG 图片发送，兼容不渲染原生 Markdown 的 OneBot V11 / NapCat；普通文本、短 Markdown（粗体/标题/列表等）仍直接按文本发送。**含链接（Markdown 链接或 http(s)/www URL）的回复不转图，保留原文文本以保证可点击**；原始 HTML 会被转义；渲染失败或 `PLAYWRIGHT_ENABLED=false` 时回退到 `CHAT_MARKDOWN_ENABLED` 的原生 Markdown / 纯文本路径；含 AI 生图结果的回复仍按文本+图片发送
 - 用户消息中若包含公网 `http(s)` 图片直链，默认会自动安全下载并随 AI 回复一起发送（`CHAT_IMAGE_LINK_ENABLED=true`）；仅接受明确的 `image/jpeg|jpg|png|gif|webp` 响应，拒绝内网/私有地址、非图片类型和超限文件；重定向会逐跳重新做安全校验（最多 4 跳）；最多 `CHAT_IMAGE_LINK_MAX_IMAGES` 张，单张不超过 `CHAT_IMAGE_LINK_MAX_BYTES`。开启图片理解时，下载成功的图片链接也会一并作为多模态输入提供给模型。模型下载图片时也支持安全重定向与按文件头识别图片类型，兼容 QQ 图片 CDN 返回 `application/octet-stream` 的情况
@@ -469,6 +471,13 @@ python scripts/fix_curator_db.py
 | `CHAT_VISION_MAX_IMAGES` | `2` | 单条消息最多携带的图片数（1-4） |
 | `CHAT_VISION_MAX_IMAGE_BYTES` | `5242880` | 单张图片最大字节数（默认 5 MiB） |
 | `CHAT_VISION_TIMEOUT_SECONDS` | `15` | 图片下载超时秒数 |
+| `CHAT_FILE_ENABLED` | `true` | 是否读取用户发送的文件（文本/代码/DOCX，PDF 需安装 `pypdf`） |
+| `CHAT_FILE_MAX_FILES` | `2` | 单条消息最多读取的文件数（1-4） |
+| `CHAT_FILE_MAX_BYTES` | `2097152` | 单个入站文件最大字节数（默认 2 MiB） |
+| `CHAT_FILE_MAX_CHARS` | `12000` | 单条消息注入模型的文件文本总字符上限 |
+| `CHAT_FILE_TIMEOUT_SECONDS` | `15` | 文件下载超时秒数 |
+| `CHAT_FILE_SEND_ENABLED` | `true` | 是否允许 AI 通过 `chat_send_file` 生成并发送文件 |
+| `CHAT_FILE_SEND_MAX_BYTES` | `262144` | 单个 AI 生成文件最大字节数（默认 256 KiB） |
 | `CHAT_VISION_API_BASE` | 回退 `CHAT_API_BASE` | 图片理解服务商地址 |
 | `CHAT_VISION_API_KEY` | 同源继承 `CHAT_API_KEY` | 图片理解 API Key |
 | `CHAT_VISION_MODEL` | 回退 `CHAT_MODEL` | 图片理解模型名 |
@@ -714,6 +723,7 @@ foxMeido/
     │   ├── config.py     #   配置读取
     │   ├── gate.py       #   触发条件判断
     │   ├── context.py    #   引用消息与图片上下文提取
+    │   ├── files.py      #   用户文件读取与 AI 生成文件发送工具
     │   ├── limits.py     #   冷却、会话锁与并发限制
     │   ├── tools.py      #   工具注册表、校验与超时
     │   ├── store.py      #   会话历史存储（独立 SQLite）

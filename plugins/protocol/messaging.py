@@ -23,6 +23,14 @@ class RichText:
     content: str
 
 
+@dataclass(frozen=True)
+class FileAttachment:
+    """协议中立的出站文件附件（文件名 + 原始字节）。"""
+
+    name: str
+    data: bytes
+
+
 MessageLike = Union[str, UniMessage, RichText]
 
 

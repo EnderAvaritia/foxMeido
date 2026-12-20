@@ -24,6 +24,7 @@ from .identity import (
     user_id,
 )
 from .messaging import (
+    FileAttachment,
     MessageLike,
     RichText,
     export,
@@ -38,6 +39,7 @@ from .notify import (
     reject,
     select_bot,
     send,
+    send_file,
     send_group,
     send_private,
     send_to_chat,
@@ -46,6 +48,7 @@ from .reaction import ReactionOps, get_reaction_ops
 
 __all__ = [
     "ChatRef",
+    "FileAttachment",
     "MessageLike",
     "MessageRef",
     "RichText",
@@ -70,6 +73,7 @@ __all__ = [
     "reject",
     "select_bot",
     "send",
+    "send_file",
     "send_group",
     "send_private",
     "send_to_chat",
