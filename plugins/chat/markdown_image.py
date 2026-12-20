@@ -243,7 +243,7 @@ def _has_link(text: str) -> bool:
     return bool(_LINK_RE.search(plain) or _URL_RE.search(plain))
 
 
-def needs_markdown_render(markdown_text: str, *, min_chars: int = 300) -> bool:
+def needs_markdown_render(markdown_text: str, *, min_chars: int = 800) -> bool:
     """判断回复是否需要转成图片。
 
     仅长文（超过 ``min_chars`` 字符）、表格或围栏代码块转图；普通 Markdown

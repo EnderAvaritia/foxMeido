@@ -26,7 +26,7 @@ config.py - AI 对话配置
     CHAT_ARCHIVE_TOOLS_ENABLED 是否向模型暴露消息归档只读工具（默认 true；需开启 MESSAGE_ARCHIVE_ENABLED）
     CHAT_MARKDOWN_ENABLED 是否尝试以原生 Markdown 发送 AI 回复（默认 false，Milky 生效）
     CHAT_MARKDOWN_IMAGE_ENABLED 是否把 AI 回复的 Markdown 渲染为图片发送（默认 false）
-    CHAT_MARKDOWN_IMAGE_MIN_CHARS 长文转图片的最小字符数（默认 300）
+    CHAT_MARKDOWN_IMAGE_MIN_CHARS 长文转图片的最小字符数（默认 800）
     CHAT_IMAGE_LINK_ENABLED 是否自动下载并发送消息中的图片链接（默认 true）
     CHAT_IMAGE_LINK_MAX_IMAGES 单条消息最多自动发送的图片链接数（默认 2）
     CHAT_IMAGE_LINK_MAX_BYTES 图片链接单张最大字节数（默认 5 MiB）
@@ -123,7 +123,7 @@ class ChatConfig:
     archive_tools_enabled: bool = True
     markdown_enabled: bool = False
     markdown_image_enabled: bool = False
-    markdown_image_min_chars: int = 300
+    markdown_image_min_chars: int = 800
     image_link_enabled: bool = True
     image_link_max_images: int = 2
     image_link_max_bytes: int = 5 * 1024 * 1024
@@ -411,7 +411,7 @@ def get_chat_config() -> ChatConfig:
         markdown_enabled=_env_bool("CHAT_MARKDOWN_ENABLED", "false"),
         markdown_image_enabled=_env_bool("CHAT_MARKDOWN_IMAGE_ENABLED", "false"),
         markdown_image_min_chars=_int_env(
-            "CHAT_MARKDOWN_IMAGE_MIN_CHARS", 300, minimum=50, maximum=20000
+            "CHAT_MARKDOWN_IMAGE_MIN_CHARS", 800, minimum=50, maximum=20000
         ),
         image_link_enabled=_env_bool("CHAT_IMAGE_LINK_ENABLED", "true"),
         image_link_max_images=_int_env(
