@@ -36,12 +36,21 @@ RECENT_MEDIA_LOOKBACK_SECONDS = 5 * 60
 RECENT_MEDIA_MESSAGE_LIMIT = 20
 
 # 与 HyperBot 的近期媒体追问判断保持一致，并补充常见中文指代表达。
+# 覆盖“看图 / 看图片 / 刚才那张图 / 图里是什么”等自然说法；单字“图”
+# 不单独匹配，避免“图书馆”等无关词误触发。
 _RECENT_MEDIA_QUERY_RE = re.compile(
-    r"(?:分析|解析|识别|总结|读取|提取|看看|看下|看一下|处理|解释|"
-    r"这张图|那张图|这张照片|那张照片|这个文件|那个文件|上面的|刚才的|刚刚的|上一条|"
-    r"这图|那图|图里|图中|图片里|照片里|"
+    r"(?:"
+    r"分析|解析|识别|总结|读取|提取|处理|解释|描述|"
+    r"看看|看下|看一下|瞧|瞅|"
+    r"看.{0,8}(?:图|图片|照片|相片|截图|画面)|"
+    r"(?:这|那|这个|那个|上面(?:的)?)(?:张|个)?(?:图|图片|照片|相片|截图|画面)|"
+    r"(?:刚才|刚刚|刚|上一条).{0,10}(?:图|图片|照片|相片|截图|画面)|"
+    r"(?:图|图片|照片|相片|截图|画面)(?:里|中|上|内容|是什么|是啥|有什么|有啥)|"
+    r"这个文件|那个文件|上面的|刚才的|刚刚的|上一条|"
     r"这(?:是|张|个)?(?:什么|啥)|那(?:是|张|个)?(?:什么|啥)|"
-    r"analy[sz]e|summari[sz]e|extract|read\s+(?:it|this)|take\s+a\s+look)",
+    r"\b(?:image|images|photo|photos|picture|pictures|screenshot|screenshots)\b|"
+    r"analy[sz]e|summari[sz]e|extract|describe|read\s+(?:it|this)|take\s+a\s+look"
+    r")",
     re.IGNORECASE,
 )
 
@@ -253,6 +262,11 @@ async def load_recent_image_data_urls(
         return [], None
     config = get_archive_config()
     if not config.enabled:
+        logger.info(
+            "近期图片追问未处理：消息归档未启用 (chat_id={}, user_id={})",
+            chat_id,
+            user_id,
+        )
         return [], None
     cutoff = time.time() + 1.0 if before_time is None else float(before_time)
     try:
@@ -271,13 +285,20 @@ async def load_recent_image_data_urls(
         )
         return [], None
     if not row:
+        logger.info(
+            "未找到近期图片归档消息 (chat_id={}, user_id={}, window={}s)",
+            chat_id,
+            user_id,
+            RECENT_MEDIA_LOOKBACK_SECONDS,
+        )
         return [], None
     message_id = row.get("message_id")
+    message_seq = int(message_id) if message_id is not None else None
     sources = await collect_image_sources(
         bot,
         chat,
         list(row.get("segments") or []),
-        message_seq=int(message_id) if message_id is not None else None,
+        message_seq=message_seq,
         refresh_first=True,
     )
     data_urls = await load_image_sources_data_urls(
@@ -287,8 +308,14 @@ async def load_recent_image_data_urls(
         timeout=timeout,
     )
     if not data_urls:
+        logger.warning(
+            "近期图片消息下载失败 (chat_id={}, message_id={}, sources={})",
+            chat_id,
+            message_seq,
+            len(sources),
+        )
         return [], None
-    return data_urls, int(message_id) if message_id is not None else None
+    return data_urls, message_seq
 
 
 async def load_message_image_data_urls(
