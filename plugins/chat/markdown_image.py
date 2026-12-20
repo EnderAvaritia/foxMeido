@@ -219,6 +219,26 @@ def _render_blocks(lines: list[str]) -> str:
     return "".join(out)
 
 
+_MARKDOWN_TAG_RE = re.compile(
+    r"<(?:h[1-6]|ul|ol|li|pre|blockquote|table|thead|tbody|tr|th|td|"
+    r"strong|em|del|code|a|hr)\b"
+)
+
+
+def needs_markdown_render(markdown_text: str) -> bool:
+    """判断文本是否包含需要渲染的 Markdown 结构或行内格式。
+
+    纯文本（只产生 ``<p>`` / ``<br>``）返回 False，避免把普通聊天回复
+    也逐条转成图片。
+    """
+    if not markdown_text.strip():
+        return False
+    body = _render_blocks(
+        markdown_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    )
+    return _MARKDOWN_TAG_RE.search(body) is not None
+
+
 def markdown_to_html(markdown_text: str, *, width: int = _IMAGE_WIDTH) -> str:
     """将 Markdown 转成自包含的安全 HTML 文档。"""
     body = _render_blocks(
