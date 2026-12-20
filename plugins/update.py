@@ -6,6 +6,7 @@ update.py - 自动拉取仓库更新插件
 命令：
   update              — 手动触发更新（纯镜像：丢弃本地改动，对齐远端）
   update safe         — 保留本地更改：有未提交改动时拒绝更新（旧默认行为）
+  reload              — 重启机器人（不拉取代码；权限同 update）
 
 配置（.env）：
   GIT_AUTO_PULL_ENABLED=false          # 是否启用自动检查（默认 false）
@@ -15,7 +16,7 @@ update.py - 自动拉取仓库更新插件
   GIT_AUTO_PULL_NOTIFY_GROUP=          # 拉取结果通知的目标群号（可选）
   GIT_AUTO_PULL_REMOTE=origin          # 远程仓库名或 URL（如 origin 或 https://github.com/user/repo.git）
   GIT_AUTO_PULL_GIT_PATH=git           # git 可执行文件路径（默认 git，用绝对路径如 C:/Program Files/Git/bin/git.exe）
-  GIT_AUTO_PULL_RESTART_CMD=           # 自定义重启命令（如 systemctl restart bot；仅在 FORCE_EXIT=true 时生效）
+  GIT_AUTO_PULL_RESTART_CMD=           # 自定义重启命令（如 systemctl restart bot；FORCE_EXIT=true 或 reload 命令时生效）
   GIT_AUTO_PULL_FORCE_EXIT=false       # 是否主动退出进程（默认 false：交给 NoneBot 自动重载；true：拉取成功后强制退出，由 restart_cmd/进程管理器接管）
   GIT_AUTO_PULL_BRANCH=                # 目标分支（留空则自动检测当前分支）
   UPDATE_ALLOW_GROUPS=                 # 允许触发 update 的群号，逗号分隔（留空不解锁）
@@ -332,6 +333,50 @@ def restartBot() -> None:
         os._exit(1)
 
 
+def _touchReloadTrigger() -> bool:
+    """更新插件文件 mtime 以触发 NoneBot 自动重载。
+
+    reload 不涉及新代码落盘，`nb run` 的文件监听不会自己感知到变化，
+    因此这里只更新 mtime（不改文件内容，不会弄脏 git 工作区），
+    让自动重载器检测到变更并优雅重启。
+    """
+    targets = [BASE_DIR / "plugins" / "__init__.py", Path(__file__)]
+    for target in targets:
+        try:
+            if target.is_file():
+                os.utime(target, None)
+                return True
+        except OSError as e:
+            logger.warning("触发自动重载失败 ({}): {}", target, e)
+    return False
+
+
+def restartBotNow() -> None:
+    """reload 命令触发的重启。
+
+    优先级：
+      1. 配置了 GIT_AUTO_PULL_RESTART_CMD：执行重启命令后退出；
+      2. GIT_AUTO_PULL_FORCE_EXIT=true：沿用 update 的主动退出逻辑；
+      3. 默认：更新插件文件 mtime，触发 NoneBot 自动重载（不修改内容）。
+    """
+    cfg = getConfig()
+    cmd = cfg.get("restart_cmd", "").strip()
+    if cmd:
+        if _restartViaCommand(cmd):
+            return
+        logger.error("重启命令启动失败，保持当前进程运行")
+        return
+
+    if cfg["force_exit"]:
+        restartBot()
+        return
+
+    if _touchReloadTrigger():
+        logger.info("已触发文件变更事件，等待 NoneBot 自动重载")
+    else:
+        logger.error("无法触发 NoneBot 自动重载：未找到可 touch 的插件文件")
+
+
 # ── 更新状态恢复（.lock）────────────────────────────────────────
 def getCurrentHead() -> str:
     """获取当前 HEAD commit 完整哈希。"""
@@ -580,6 +625,12 @@ update_cmd = on_command(
     block=True,
 )
 
+reload_cmd = on_command(
+    "reload",
+    priority=20,
+    block=True,
+)
+
 
 def _parse_ids(raw: str) -> set[int]:
     """解析逗号/空格分隔的数字列表（群号 / QQ 号）。"""
@@ -689,6 +740,35 @@ async def handleUpdate(bot, event):
         logger.exception("update 命令异常")
         await _safeCleanup(cleanup)
         await _safeFinish(update_cmd, f"❌ 命令异常: {e}")
+        return
+
+
+@reload_cmd.handle()
+async def handleReload(bot, event):
+    """手动重启机器人（权限同 update，仅允许名单内用户）。"""
+    if not _is_authorized(event):
+        await _safeFinish(
+            reload_cmd,
+            "❌ 权限不足：仅 UPDATE_ALLOW_USERS / "
+            "UPDATE_ALLOW_GROUPS 允许的用户可使用 reload 命令",
+        )
+        return
+
+    cleanup = await reaction_cleanup(bot, event)
+    try:
+        await _safeSend(reload_cmd, "🔄 正在重启机器人...")
+        await _safeCleanup(cleanup)
+        # 给消息 / 表情移除的发送留出缓冲，避免重启截断
+        await asyncio.sleep(1)
+
+        logger.info("reload 命令触发重启")
+        restartBotNow()
+    except FinishedException:
+        raise
+    except Exception as e:
+        logger.exception("reload 命令异常")
+        await _safeCleanup(cleanup)
+        await _safeFinish(reload_cmd, f"❌ 命令异常: {e}")
         return
 
 

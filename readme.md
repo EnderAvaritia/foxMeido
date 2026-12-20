@@ -390,7 +390,9 @@ python scripts/fix_curator_db.py
 >
 > 若以 `--no-reload` 运行或部署在生产环境（进程管理器托管），请设置 `GIT_AUTO_PULL_FORCE_EXIT=true`：拉取成功后会主动退出进程，由 `GIT_AUTO_PULL_RESTART_CMD` / 进程管理器 / 启动脚本接管拉起。
 >
-> **权限：** `update` / `pull` 命令仅允许 `UPDATE_ALLOW_USERS`（QQ 号）或 `UPDATE_ALLOW_GROUPS`（群号，群内任意成员）白名单中的用户触发，NoneBot `SUPERUSERS` 不再自动放行；两项均留空时任何人均不可触发。`update` 默认会强制对齐远端并丢弃本地改动，配置群白名单前请评估风险。
+> **权限：** `update` / `pull` / `reload` 命令仅允许 `UPDATE_ALLOW_USERS`（QQ 号）或 `UPDATE_ALLOW_GROUPS`（群号，群内任意成员）白名单中的用户触发，NoneBot `SUPERUSERS` 不再自动放行；两项均留空时任何人均不可触发。`update` 默认会强制对齐远端并丢弃本地改动，配置群白名单前请评估风险。
+>
+> **手动重启：** `reload` 命令不拉取代码，仅重启机器人以重新加载插件/配置：配置了 `GIT_AUTO_PULL_RESTART_CMD` 时先执行该命令再退出；`GIT_AUTO_PULL_FORCE_EXIT=true` 时按主动退出逻辑重启；默认则通过触发 NoneBot 文件监听自动重载（不修改文件内容）。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -401,11 +403,11 @@ python scripts/fix_curator_db.py
 | `GIT_AUTO_PULL_NOTIFY_GROUP` | — | 拉取结果通知的目标群号（可选） |
 | `GIT_AUTO_PULL_REMOTE` | `origin` | 远程仓库名或 URL（如 `origin` 或 `https://github.com/user/repo.git`） |
 | `GIT_AUTO_PULL_GIT_PATH` | `git` | git 可执行文件路径（绝对路径或仅文件名） |
-| `GIT_AUTO_PULL_RESTART_CMD` | — | 自定义重启命令（仅在 `FORCE_EXIT=true` 时生效；如 `systemctl restart foxmeido`） |
+| `GIT_AUTO_PULL_RESTART_CMD` | — | 自定义重启命令（在 `FORCE_EXIT=true` 或 `reload` 命令时生效；如 `systemctl restart foxmeido`） |
 | `GIT_AUTO_PULL_FORCE_EXIT` | `false` | 是否主动退出进程。默认 `false`：交给 NoneBot 自动重载；`true`：主动退出，由 `RESTART_CMD` / 进程管理器接管 |
 | `GIT_AUTO_PULL_BRANCH` | — | 目标分支（留空自动检测当前分支） |
-| `UPDATE_ALLOW_GROUPS` | — | 允许触发 `update` 的群号，逗号/空格分隔（群内任意成员；留空不解锁） |
-| `UPDATE_ALLOW_USERS` | — | 允许触发 `update` 的 QQ 号，逗号/空格分隔（留空不解锁） |
+| `UPDATE_ALLOW_GROUPS` | — | 允许触发 `update` / `reload` 的群号，逗号/空格分隔（群内任意成员；留空不解锁） |
+| `UPDATE_ALLOW_USERS` | — | 允许触发 `update` / `reload` 的 QQ 号，逗号/空格分隔（留空不解锁） |
 
 ### AI 对话（可选，默认关闭）
 
@@ -628,6 +630,7 @@ Steam 非官方 API `store.steampowered.com/api/appdetails` 的参数说明、�
 | `wishwatch` | `愿望单降价` `降价监控` | `plugins/wish_watch.py` | 手动检查愿望单降价并推送（默认关闭） |
 | `update` / `pull` | — | `plugins/update.py` | 手动更新并重启（纯镜像：fetch 后 reset 对齐远端，丢弃本地改动；仅 `UPDATE_ALLOW_*` 白名单可用） |
 | `update safe` | — | `plugins/update.py` | 保留本地更改：有未提交改动时拒绝更新（旧默认行为；仅 `UPDATE_ALLOW_*` 白名单可用） |
+| `reload` | — | `plugins/update.py` | 重启机器人（不拉取代码；仅 `UPDATE_ALLOW_*` 白名单可用） |
 | `ping` | — | `plugins/ping.py` | 心跳测试 |
 | `paint <提示词>` | `画图` `绘画` | `plugins/paint/` | AI 生图（OpenAI-compatible Images API，默认关闭，需配置 `PAINT_ENABLED=true`） |
 | `pi <问题>` | — | `plugins/pi.py` | 调用 pi AI agent（完整 agent：可读写文件、执行命令，按群持久记忆，需白名单授权；默认关闭，未启用/未安装时静默忽略） |
@@ -693,7 +696,7 @@ foxMeido/
     ├── find.py           # Steam 游戏搜索（find 指令）
     ├── price.py          # 多区域价格比价命令
     ├── playwright_utils.py # 共享 Playwright 工具
-    ├── update.py           # 自动拉取仓库更新（update / pull 指令）
+    ├── update.py           # 自动拉取仓库更新与重启（update / pull / reload 指令）
     ├── message_reaction.py # 表情回复模块（核心函数 + 自动钩子）
     ├── error_logger.py     # 错误日志模块（全模块共用）
     ├── bind.py           # 登记 Steam ID（绑定账号）
