@@ -15,6 +15,7 @@ from typing import Any
 from plugins.protocol import receive
 
 from .config import ChatConfig
+from .context import extract_image_urls
 
 
 def clean_question(raw: str) -> str:
@@ -215,4 +216,7 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
     if config.allow_groups and received.group_id not in config.allow_groups:
         return False
 
-    return bool(clean_question(received.text))
+    if clean_question(received.text):
+        return True
+    # 纯图片消息（如 @机器人 + 图片）在启用图片理解时也应触发
+    return bool(config.vision_enabled and extract_image_urls(event))

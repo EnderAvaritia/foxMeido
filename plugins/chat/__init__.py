@@ -72,8 +72,12 @@ async def handle_chat(bot, event: Event) -> None:
     try:
         config = get_chat_config()
         question = clean_question(received.text)
+        image_urls = extract_image_urls(event)
         if not question:
-            return
+            if not image_urls:
+                return
+            # 纯图片唤醒时给模型一个默认问题
+            question = "请看这张图片" if len(image_urls) == 1 else "请看这些图片"
 
         if not config.ready:
             if not _warned_not_ready:
@@ -102,7 +106,6 @@ async def handle_chat(bot, event: Event) -> None:
 
         session = f"group-{received.group_id}"
         quoted_text = extract_quoted_text(event)
-        image_urls = extract_image_urls(event)
         if image_urls and not config.vision_enabled:
             quoted_text = (
                 f"{quoted_text}\n\n[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
