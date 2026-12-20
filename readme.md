@@ -426,6 +426,7 @@ python scripts/fix_curator_db.py
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）
 - 入站的 Milky `markdown` 消息段会被提取文本，用于引用摘要、对话与消息归档；设置 `CHAT_MARKDOWN_ENABLED=true` 后，AI 的纯文本回复会尝试以 Milky 原生 Markdown 发送，其他协议或发送失败时自动降级为纯文本（含图片回复保持文本+图片）
 - 设置 `CHAT_MARKDOWN_IMAGE_ENABLED=true` 后，仅当 AI 回复超过 `CHAT_MARKDOWN_IMAGE_MIN_CHARS`（默认 300 字符）的长文，或包含表格、围栏代码块时，才用 Playwright 在本地渲染为 PNG 图片发送，兼容不渲染原生 Markdown 的 OneBot V11 / NapCat；普通文本、短 Markdown（粗体/标题/列表等）仍直接按文本发送。**含链接（Markdown 链接或 http(s)/www URL）的回复不转图，保留原文文本以保证可点击**；原始 HTML 会被转义；渲染失败或 `PLAYWRIGHT_ENABLED=false` 时回退到 `CHAT_MARKDOWN_ENABLED` 的原生 Markdown / 纯文本路径；含 AI 生图结果的回复仍按文本+图片发送
+- 用户消息中若包含公网 `http(s)` 图片直链，默认会自动安全下载并随 AI 回复一起发送（`CHAT_IMAGE_LINK_ENABLED=true`）；仅接受明确的 `image/jpeg|jpg|png|gif|webp` 响应，拒绝内网/私有地址、重定向、非图片类型和超限文件；最多 `CHAT_IMAGE_LINK_MAX_IMAGES` 张，单张不超过 `CHAT_IMAGE_LINK_MAX_BYTES`。开启图片理解时，下载成功的图片链接也会一并作为多模态输入提供给模型
 - 支持按能力拆分服务商/模型：默认仍使用 `CHAT_*`；可分别配置 `CHAT_VISION_*`（图片理解）和 `CHAT_TOOL_*`（带 Steam/生图工具的对话）。图片与工具同时存在时优先选择同时支持两者的 profile；都不支持时保留图片并关闭工具。覆盖不同 origin 的 `API_BASE` 且未填对应 `API_KEY` 时不会继承 `CHAT_API_KEY`
 - 支持从文件加载人设：设置 `CHAT_SYSTEM_PROMPT_FILE=data/personas/fox.md`（相对项目根目录，也支持绝对路径），文件内容作为系统提示词并优先于 `CHAT_SYSTEM_PROMPT`；每轮请求重新读取，修改文件后下一条消息生效。文件读取失败或内容为空时回退到 `CHAT_SYSTEM_PROMPT`，再回退内置提示词
 
@@ -458,6 +459,10 @@ python scripts/fix_curator_db.py
 | `CHAT_MARKDOWN_ENABLED` | `false` | AI 纯文本回复尝试使用原生 Markdown（Milky 生效；其他协议/失败时降级纯文本） |
 | `CHAT_MARKDOWN_IMAGE_ENABLED` | `false` | 仅长文/表格/代码块的 AI 回复用 Playwright 渲染为图片发送（含链接回复保留原文；失败回退原生 Markdown / 纯文本） |
 | `CHAT_MARKDOWN_IMAGE_MIN_CHARS` | `300` | 长文转图片的最小字符数（超过该值才转图） |
+| `CHAT_IMAGE_LINK_ENABLED` | `true` | 自动识别消息中的公网图片链接并下载发送 |
+| `CHAT_IMAGE_LINK_MAX_IMAGES` | `2` | 单条消息最多自动发送的图片链接数（1-4） |
+| `CHAT_IMAGE_LINK_MAX_BYTES` | `5242880` | 图片链接单张最大字节数（默认 5 MiB） |
+| `CHAT_IMAGE_LINK_TIMEOUT_SECONDS` | `15` | 图片链接下载超时秒数 |
 | `CHAT_VISION_ENABLED` | `false` | 是否启用图片理解（需模型支持多模态输入） |
 | `CHAT_VISION_MAX_IMAGES` | `2` | 单条消息最多携带的图片数（1-4） |
 | `CHAT_VISION_MAX_IMAGE_BYTES` | `5242880` | 单张图片最大字节数（默认 5 MiB） |

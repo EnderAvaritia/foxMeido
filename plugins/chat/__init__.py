@@ -33,7 +33,14 @@ from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import SendError, image, markdown, receive, send, text
 
 from .config import get_chat_config
-from .context import extract_image_urls, extract_quoted_text, load_image_data_urls
+from .context import (
+    extract_image_urls,
+    extract_quoted_text,
+    extract_text_urls,
+    image_bytes_to_data_urls,
+    load_image_data_urls,
+    load_image_link_bytes,
+)
 from .gate import clean_question, eligible_for_chat
 from .limits import CooldownLimiter, LoopSemaphorePool, SessionLockPool
 from .llm import generate_reply
@@ -102,8 +109,26 @@ async def handle_chat(bot, event: Event) -> None:
                 if quoted_text
                 else f"[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
             )
+        linked_images: list[tuple[bytes, str]] = []
+        if config.image_link_enabled:
+            link_urls = extract_text_urls(
+                question, limit=config.image_link_max_images
+            )
+            if link_urls:
+                try:
+                    linked_images = await load_image_link_bytes(
+                        link_urls,
+                        max_images=config.image_link_max_images,
+                        max_bytes=config.image_link_max_bytes,
+                        timeout=config.image_link_timeout_seconds,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 图片链接失败不影响对话
+                    logger.warning(
+                        "下载图片链接失败: {}: {}", type(exc).__name__, exc
+                    )
+        linked_image_bytes = [content for content, _ in linked_images]
         reply_text = "❌ AI 回复失败，请稍后重试。"
-        images: list[bytes] = []
+        images: list[bytes] = list(linked_image_bytes)
         try:
             semaphore = _chat_semaphores.get(config.max_concurrent)
             async with semaphore:
@@ -116,6 +141,16 @@ async def handle_chat(bot, event: Event) -> None:
                             max_bytes=config.vision_max_image_bytes,
                             timeout=config.vision_timeout_seconds,
                         )
+                    if config.vision_enabled and linked_images:
+                        remaining = max(
+                            0, config.vision_max_images - len(image_data_urls)
+                        )
+                        if remaining > 0:
+                            image_data_urls.extend(
+                                image_bytes_to_data_urls(
+                                    linked_images[:remaining]
+                                )
+                            )
                     result = await generate_reply(
                         config,
                         session,
@@ -126,7 +161,7 @@ async def handle_chat(bot, event: Event) -> None:
                         image_data_urls=image_data_urls,
                     )
             reply_text = result.text
-            images = result.images
+            images = linked_image_bytes + result.images
         except Exception as exc:  # noqa: BLE001 - 兜底避免 handler 崩溃导致无回音
             logger.error("AI 对话调用失败: {}: {}", type(exc).__name__, exc)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 from typing import Any
 
 import httpx
@@ -13,6 +14,8 @@ from plugins.env_utils import get_httpx_proxy
 from plugins.net_utils import is_safe_public_url_async
 
 _MAX_QUOTED_CHARS = 1000
+_TEXT_URL_RE = re.compile(r"https?://[^\s<>\"'，。！？；：、）】》]+", re.IGNORECASE)
+_URL_TRAILING_CHARS = ".,;:!?)]}>\"'*`"
 _ALLOWED_IMAGE_TYPES = {
     "image/jpeg",
     "image/jpg",
@@ -139,6 +142,22 @@ def extract_quoted_text(event: Any) -> str:
     return text
 
 
+def extract_text_urls(text: str, *, limit: int = 4) -> list[str]:
+    """提取文本中的 http(s) 链接（去重保序，去掉常见尾随标点）。"""
+    if not text:
+        return []
+    urls: list[str] = []
+    for match in _TEXT_URL_RE.finditer(text):
+        url = match.group(0).rstrip(_URL_TRAILING_CHARS)
+        if not url:
+            continue
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= max(1, limit):
+            break
+    return urls
+
+
 def _image_urls_from_segments(segments: list[Any]) -> list[str]:
     urls: list[str] = []
     for segment in segments:
@@ -173,25 +192,43 @@ def extract_image_urls(event: Any) -> list[str]:
     return deduped
 
 
-async def _download_image_data_url(
+def _image_client_kwargs(timeout: float) -> dict[str, Any]:
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "follow_redirects": False,
+    }
+    proxy = get_httpx_proxy()
+    if proxy:
+        client_kwargs["proxy"] = proxy
+        client_kwargs["verify"] = False
+    return client_kwargs
+
+
+async def _fetch_image_bytes(
     client: httpx.AsyncClient,
     url: str,
     max_bytes: int,
-) -> str | None:
+    *,
+    require_content_type: bool = False,
+) -> tuple[bytes, str] | None:
     if not await is_safe_public_url_async(url):
-        logger.warning("跳过不安全的图片地址（AI 图片理解）")
+        logger.warning("跳过不安全的图片地址")
         return None
     try:
         async with client.stream("GET", url) as response:
-            if response.status_code >= 400:
+            if not 200 <= response.status_code < 300:
                 return None
             content_type = (
                 response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             )
-            if content_type and not content_type.startswith("image/"):
-                return None
-            if content_type and content_type not in _ALLOWED_IMAGE_TYPES:
-                return None
+            if require_content_type:
+                if content_type not in _ALLOWED_IMAGE_TYPES:
+                    return None
+            elif content_type:
+                if not content_type.startswith("image/"):
+                    return None
+                if content_type not in _ALLOWED_IMAGE_TYPES:
+                    return None
             chunks: list[bytes] = []
             total = 0
             async for chunk in response.aiter_bytes():
@@ -202,12 +239,31 @@ async def _download_image_data_url(
         content = b"".join(chunks)
         if not content:
             return None
-        mime = content_type or "image/jpeg"
-        encoded = base64.b64encode(content).decode("ascii")
-        return f"data:{mime};base64,{encoded}"
+        return content, content_type or "image/jpeg"
     except Exception as exc:  # noqa: BLE001 - 单张图片下载失败不影响对话
         logger.warning("下载 AI 图片失败: {}: {}", type(exc).__name__, exc)
         return None
+
+
+async def _download_image_data_url(
+    client: httpx.AsyncClient,
+    url: str,
+    max_bytes: int,
+) -> str | None:
+    fetched = await _fetch_image_bytes(client, url, max_bytes)
+    if fetched is None:
+        return None
+    content, mime = fetched
+    encoded = base64.b64encode(content).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
+
+
+def image_bytes_to_data_urls(images: list[tuple[bytes, str]]) -> list[str]:
+    """把已下载的 (bytes, mime) 图片转换为多模态 data URL。"""
+    return [
+        f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
+        for content, mime in images
+    ]
 
 
 async def load_image_data_urls(
@@ -222,16 +278,7 @@ async def load_image_data_urls(
     if not selected:
         return []
 
-    client_kwargs: dict[str, Any] = {
-        "timeout": timeout,
-        "follow_redirects": False,
-    }
-    proxy = get_httpx_proxy()
-    if proxy:
-        client_kwargs["proxy"] = proxy
-        client_kwargs["verify"] = False
-
-    async with httpx.AsyncClient(**client_kwargs) as client:
+    async with httpx.AsyncClient(**_image_client_kwargs(timeout)) as client:
         results = await asyncio.gather(
             *[
                 _download_image_data_url(client, url, max_bytes)
@@ -240,6 +287,31 @@ async def load_image_data_urls(
             return_exceptions=True,
         )
     return [item for item in results if isinstance(item, str) and item]
+
+
+async def load_image_link_bytes(
+    urls: list[str],
+    *,
+    max_images: int = 2,
+    max_bytes: int = 5 * 1024 * 1024,
+    timeout: float = 15.0,
+) -> list[tuple[bytes, str]]:
+    """安全下载文本中的图片链接；仅接受明确返回图片 Content-Type 的响应。"""
+    selected = list(urls)[: max(1, max_images)]
+    if not selected:
+        return []
+
+    async with httpx.AsyncClient(**_image_client_kwargs(timeout)) as client:
+        results = await asyncio.gather(
+            *[
+                _fetch_image_bytes(
+                    client, url, max_bytes, require_content_type=True
+                )
+                for url in selected
+            ],
+            return_exceptions=True,
+        )
+    return [item for item in results if isinstance(item, tuple)]
 
 
 def build_user_content(
