@@ -26,6 +26,7 @@ config.py - AI 对话配置
     CHAT_ARCHIVE_TOOLS_ENABLED 是否向模型暴露消息归档只读工具（默认 true；需开启 MESSAGE_ARCHIVE_ENABLED）
     CHAT_MARKDOWN_ENABLED 是否尝试以原生 Markdown 发送 AI 回复（默认 false，Milky 生效）
     CHAT_MARKDOWN_IMAGE_ENABLED 是否把 AI 回复的 Markdown 渲染为图片发送（默认 false）
+    CHAT_MARKDOWN_IMAGE_MIN_CHARS 长文转图片的最小字符数（默认 300）
     CHAT_VISION_ENABLED   是否把图片作为多模态输入发送给模型（默认 false）
     CHAT_VISION_MAX_IMAGES 单条消息最多携带的图片数（默认 2）
     CHAT_VISION_MAX_IMAGE_BYTES 单张图片最大字节数（默认 5 MiB）
@@ -118,6 +119,7 @@ class ChatConfig:
     archive_tools_enabled: bool = True
     markdown_enabled: bool = False
     markdown_image_enabled: bool = False
+    markdown_image_min_chars: int = 300
     vision_enabled: bool = False
     vision_max_images: int = 2
     vision_max_image_bytes: int = 5 * 1024 * 1024
@@ -400,6 +402,9 @@ def get_chat_config() -> ChatConfig:
         archive_tools_enabled=_env_bool("CHAT_ARCHIVE_TOOLS_ENABLED", "true"),
         markdown_enabled=_env_bool("CHAT_MARKDOWN_ENABLED", "false"),
         markdown_image_enabled=_env_bool("CHAT_MARKDOWN_IMAGE_ENABLED", "false"),
+        markdown_image_min_chars=_int_env(
+            "CHAT_MARKDOWN_IMAGE_MIN_CHARS", 300, minimum=50, maximum=20000
+        ),
         vision_enabled=_env_bool("CHAT_VISION_ENABLED", "false"),
         vision_max_images=_int_env(
             "CHAT_VISION_MAX_IMAGES", 2, minimum=1, maximum=4

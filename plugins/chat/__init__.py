@@ -134,7 +134,9 @@ async def handle_chat(bot, event: Event) -> None:
             config.markdown_image_enabled
             and reply_text
             and not images
-            and needs_markdown_render(reply_text)
+            and needs_markdown_render(
+                reply_text, min_chars=config.markdown_image_min_chars
+            )
         ):
             rendered = await render_markdown_image(reply_text)
             if rendered:

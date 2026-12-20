@@ -219,24 +219,48 @@ def _render_blocks(lines: list[str]) -> str:
     return "".join(out)
 
 
-_MARKDOWN_TAG_RE = re.compile(
-    r"<(?:h[1-6]|ul|ol|li|pre|blockquote|table|thead|tbody|tr|th|td|"
-    r"strong|em|del|code|a|hr)\b"
-)
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 
 
-def needs_markdown_render(markdown_text: str) -> bool:
-    """判断文本是否包含需要渲染的 Markdown 结构或行内格式。
+def _strip_code_for_link_check(text: str) -> str:
+    """移除代码块和行内代码，避免把代码里的 URL 当成可点击链接。"""
+    kept: list[str] = []
+    fence_marker: str | None = None
+    for line in text.split("\n"):
+        fence = _FENCE_RE.match(line)
+        if fence_marker is None:
+            if fence:
+                fence_marker = fence.group(1)
+                continue
+            kept.append(line)
+        elif line.strip().startswith(fence_marker):
+            fence_marker = None
+    return _INLINE_CODE_RE.sub("", "\n".join(kept))
 
-    纯文本（只产生 ``<p>`` / ``<br>``）返回 False，避免把普通聊天回复
-    也逐条转成图片。
+
+def _has_link(text: str) -> bool:
+    plain = _strip_code_for_link_check(text)
+    return bool(_LINK_RE.search(plain) or _URL_RE.search(plain))
+
+
+def needs_markdown_render(markdown_text: str, *, min_chars: int = 300) -> bool:
+    """判断回复是否需要转成图片。
+
+    仅长文（超过 ``min_chars`` 字符）、表格或围栏代码块转图；普通 Markdown
+    格式（粗体/标题/列表等）不转图。含链接的回复保留原文文本，避免图片中的
+    链接无法点击。
     """
-    if not markdown_text.strip():
+    text = markdown_text.strip()
+    if not text:
         return False
+    if _has_link(text):
+        return False
+    if len(text) > min_chars:
+        return True
     body = _render_blocks(
-        markdown_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     )
-    return _MARKDOWN_TAG_RE.search(body) is not None
+    return "<table>" in body or "<pre>" in body
 
 
 def markdown_to_html(markdown_text: str, *, width: int = _IMAGE_WIDTH) -> str:
