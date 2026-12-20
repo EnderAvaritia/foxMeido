@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from plugins.protocol import receive
+from plugins.protocol.media import event_segments, image_segments, reply_segments
 
 from .config import ChatConfig
 from .context import extract_image_urls
@@ -218,5 +219,12 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
 
     if clean_question(received.text):
         return True
-    # 纯图片消息（如 @机器人 + 图片）在启用图片理解时也应触发
-    return bool(config.vision_enabled and extract_image_urls(event))
+    # 纯图片消息（如 @机器人 + 图片或引用图片）在启用图片理解时也应触发
+    if not config.vision_enabled:
+        return False
+    if extract_image_urls(event):
+        return True
+    return bool(
+        image_segments(event_segments(event))
+        or image_segments(reply_segments(event))
+    )

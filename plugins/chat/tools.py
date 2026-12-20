@@ -18,14 +18,17 @@ class ToolContext:
 
     user_key: str
     session: str = ""
+    bot: Any = None
+    config: Any = None
 
 
 @dataclass
 class ToolResult:
-    """工具执行结果：文本 + 可选的随回复发送图片。"""
+    """工具执行结果：文本 + 可选的随回复发送图片 + 供模型查看的图片 data URL。"""
 
     text: str
     images: list[bytes] = field(default_factory=list)
+    model_images: list[str] = field(default_factory=list)
 
 
 ToolHandler = Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
@@ -139,4 +142,8 @@ class ToolRegistry:
         text = result.text
         if len(text) > _MAX_TOOL_RESULT_CHARS:
             text = text[:_MAX_TOOL_RESULT_CHARS] + "…（结果过长已截断）"
-        return ToolResult(text=text, images=list(result.images))
+        return ToolResult(
+            text=text,
+            images=list(result.images),
+            model_images=list(result.model_images),
+        )

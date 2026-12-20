@@ -13,6 +13,7 @@ CHAT_WAKE_REPLY_ENABLED。配置见 plugins/chat/config.py / .env.example。
     config.py  配置读取
     gate.py    触发条件判断
     context.py 引用消息 / 图片上下文提取
+    history_images.py 历史消息图片恢复（引用/近期追问/归档）
     limits.py  冷却 / 会话锁 / 并发限制
     tools.py   工具注册表
     store.py   会话历史存储（独立 SQLite）
@@ -31,9 +32,16 @@ from nonebot.log import logger
 
 from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import SendError, image, markdown, receive, send, text
+from plugins.protocol.media import (
+    event_segments,
+    image_segments,
+    reply_message_id,
+    reply_segments,
+)
 
 from .config import get_chat_config
 from .context import (
+    extract_current_image_urls,
     extract_image_urls,
     extract_quoted_text,
     extract_text_urls,
@@ -42,6 +50,10 @@ from .context import (
     load_image_link_bytes,
 )
 from .gate import clean_question, eligible_for_chat
+from .history_images import (
+    load_recent_image_data_urls,
+    load_reply_image_data_urls,
+)
 from .limits import CooldownLimiter, LoopSemaphorePool, SessionLockPool
 from .llm import generate_reply
 from .markdown_image import needs_markdown_render, render_markdown_image
@@ -72,12 +84,19 @@ async def handle_chat(bot, event: Event) -> None:
     try:
         config = get_chat_config()
         question = clean_question(received.text)
+        own_image_urls = extract_current_image_urls(event)
         image_urls = extract_image_urls(event)
         if not question:
-            if not image_urls:
+            has_media = bool(
+                image_urls
+                or image_segments(event_segments(event))
+                or image_segments(reply_segments(event))
+            )
+            if not has_media:
                 return
             # 纯图片唤醒时给模型一个默认问题
-            question = "请看这张图片" if len(image_urls) == 1 else "请看这些图片"
+            image_count = len(own_image_urls) or len(image_urls)
+            question = "请看这张图片" if image_count <= 1 else "请看这些图片"
 
         if not config.ready:
             if not _warned_not_ready:
@@ -106,6 +125,9 @@ async def handle_chat(bot, event: Event) -> None:
 
         session = f"group-{received.group_id}"
         quoted_text = extract_quoted_text(event)
+        reply_seq = reply_message_id(event)
+        chat_ref = received.chat
+        chat_id = f"{chat_ref.scene}:{chat_ref.peer_id}"
         if image_urls and not config.vision_enabled:
             quoted_text = (
                 f"{quoted_text}\n\n[用户发送了 {len(image_urls)} 张图片，但当前未启用图片理解]"
@@ -137,13 +159,83 @@ async def handle_chat(bot, event: Event) -> None:
             async with semaphore:
                 async with _chat_session_locks.hold(session):
                     image_data_urls: list[str] = []
-                    if config.vision_enabled and image_urls:
-                        image_data_urls = await load_image_data_urls(
-                            image_urls,
-                            max_images=config.vision_max_images,
-                            max_bytes=config.vision_max_image_bytes,
-                            timeout=config.vision_timeout_seconds,
-                        )
+                    if config.vision_enabled:
+                        if own_image_urls:
+                            image_data_urls = await load_image_data_urls(
+                                own_image_urls,
+                                max_images=config.vision_max_images,
+                                max_bytes=config.vision_max_image_bytes,
+                                timeout=config.vision_timeout_seconds,
+                            )
+                        if (
+                            reply_seq is not None
+                            and len(image_data_urls) < config.vision_max_images
+                        ):
+                            try:
+                                reply_images = await load_reply_image_data_urls(
+                                    bot,
+                                    event,
+                                    chat=chat_ref,
+                                    chat_id=chat_id,
+                                    message_seq=reply_seq,
+                                    max_images=config.vision_max_images
+                                    - len(image_data_urls),
+                                    max_bytes=config.vision_max_image_bytes,
+                                    timeout=config.vision_timeout_seconds,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - 引用图片失败不影响对话
+                                logger.warning(
+                                    "读取引用消息图片失败: {}: {}",
+                                    type(exc).__name__,
+                                    exc,
+                                )
+                                reply_images = []
+                            if reply_images:
+                                image_data_urls.extend(reply_images)
+                                if "图片" not in quoted_text:
+                                    note = f"[引用消息包含图片 {len(reply_images)} 张]"
+                                    quoted_text = (
+                                        f"{quoted_text}\n{note}"
+                                        if quoted_text
+                                        else note
+                                    )
+                        if (
+                            reply_seq is None
+                            and not image_data_urls
+                            and not own_image_urls
+                        ):
+                            try:
+                                recent_images, recent_seq = (
+                                    await load_recent_image_data_urls(
+                                        bot,
+                                        chat=chat_ref,
+                                        chat_id=chat_id,
+                                        user_id=received.user_id,
+                                        question=question,
+                                        max_images=config.vision_max_images,
+                                        max_bytes=config.vision_max_image_bytes,
+                                        timeout=config.vision_timeout_seconds,
+                                    )
+                                )
+                            except Exception as exc:  # noqa: BLE001 - 近期图片恢复失败不影响对话
+                                logger.warning(
+                                    "恢复近期图片失败: {}: {}",
+                                    type(exc).__name__,
+                                    exc,
+                                )
+                                recent_images, recent_seq = [], None
+                            if recent_images:
+                                image_data_urls.extend(recent_images)
+                                note = (
+                                    f"[附带图片来自用户刚才发送的历史消息 #{recent_seq}]"
+                                    if recent_seq is not None
+                                    else "[附带图片来自用户刚才发送的历史消息]"
+                                )
+                                quoted_text = (
+                                    f"{quoted_text}\n{note}"
+                                    if quoted_text
+                                    else note
+                                )
                     if config.vision_enabled and linked_images:
                         remaining = max(
                             0, config.vision_max_images - len(image_data_urls)
@@ -162,6 +254,7 @@ async def handle_chat(bot, event: Event) -> None:
                         user_key=str(received.user_id),
                         quoted_text=quoted_text,
                         image_data_urls=image_data_urls,
+                        bot=bot,
                     )
             reply_text = result.text
             images = linked_image_bytes + result.images

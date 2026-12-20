@@ -26,6 +26,7 @@ from nonebot.params import CommandArg
 from plugins.env_utils import _env_bool, _env_int, _read_dotenv
 from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import receive, send
+from plugins.protocol.media import event_segments, segments_plaintext
 
 from .store import append_message, list_recent_messages, search_messages
 
@@ -85,6 +86,17 @@ async def _archive_rule(_event: Event) -> bool:
 archive_recorder = on_message(rule=_archive_rule, priority=0, block=False)
 
 
+def _archive_content(received: Any, segments: list[dict[str, Any]]) -> str:
+    """归档展示内容：优先保留文本，同时补上图片/语音等媒体占位符。"""
+    text = (received.text or "").strip()
+    summary = segments_plaintext(segments)
+    if not text:
+        return summary
+    if summary and summary != text and text in summary:
+        return summary
+    return text
+
+
 @archive_recorder.handle()
 async def handle_record(event: Event) -> None:
     config = get_archive_config()
@@ -93,7 +105,8 @@ async def handle_record(event: Event) -> None:
     received = receive(event)
     if received is None:
         return
-    content = (received.text or "").strip()
+    segments = event_segments(event)
+    content = _archive_content(received, segments)
     if not content:
         return
     content = content[:_MAX_CONTENT_CHARS]
@@ -109,6 +122,7 @@ async def handle_record(event: Event) -> None:
             user_id=received.user_id,
             nickname=received.nickname,
             content=content,
+            segments=segments or None,
         )
     except Exception as exc:  # noqa: BLE001 - 归档失败不能影响正常消息处理
         logger.warning("消息归档写入失败: {}: {}", type(exc).__name__, exc)

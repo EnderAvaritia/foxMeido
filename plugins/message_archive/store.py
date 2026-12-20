@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -85,10 +86,17 @@ def _connection(db_path: str) -> tuple[sqlite3.Connection, bool]:
                         user_id INTEGER NOT NULL,
                         nickname TEXT NOT NULL,
                         content TEXT NOT NULL,
-                        created_at REAL NOT NULL
+                        created_at REAL NOT NULL,
+                        segments_json TEXT
                     )
                     """
                 )
+                columns = {
+                    str(row[1])
+                    for row in conn.execute("PRAGMA table_info(messages)").fetchall()
+                }
+                if "segments_json" not in columns:
+                    conn.execute("ALTER TABLE messages ADD COLUMN segments_json TEXT")
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_messages_chat_time "
                     "ON messages(chat_id, created_at DESC)"
@@ -119,19 +127,25 @@ def append_message(
     nickname: str,
     content: str,
     timestamp: float | None = None,
+    segments: list[dict[str, Any]] | None = None,
 ) -> bool:
     """追加一条归档消息；平台消息 ID 重复时忽略，返回是否真正写入。"""
     content = (content or "").strip()
     if not content:
         return False
+    segments_json = (
+        json.dumps(segments, ensure_ascii=False, separators=(",", ":"))
+        if segments
+        else None
+    )
     conn, _ = _connection(db_path)
     with closing(conn):
         cursor = conn.execute(
             """
             INSERT OR IGNORE INTO messages (
                 chat_id, peer_id, chat_type, message_id,
-                user_id, nickname, content, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                user_id, nickname, content, created_at, segments_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 chat_id,
@@ -142,6 +156,7 @@ def append_message(
                 nickname or str(user_id),
                 content,
                 time.time() if timestamp is None else float(timestamp),
+                segments_json,
             ),
         )
         inserted = cursor.rowcount > 0
@@ -259,23 +274,82 @@ def list_recent_messages(
         return _select_columns(conn, sql, (chat_id, limit))
 
 
+def _parse_segments(raw: Any) -> list[dict[str, Any]]:
+    try:
+        value = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def get_message_by_id(
     db_path: str,
     chat_id: str,
     message_id: int,
+    *,
+    include_segments: bool = False,
 ) -> dict[str, Any] | None:
     """在当前会话归档中按平台消息 ID 查找单条消息；找不到返回 None。"""
     conn, _ = _connection(db_path)
     with closing(conn):
+        columns = _MESSAGE_COLUMNS + (", m.segments_json" if include_segments else "")
         sql = f"""
-            SELECT {_MESSAGE_COLUMNS}
+            SELECT {columns}
             FROM messages m
             WHERE m.chat_id = ? AND m.message_id = ?
             ORDER BY m.created_at DESC, m.id DESC
             LIMIT 1
         """
         rows = _select_columns(conn, sql, (chat_id, int(message_id)))
-        return rows[0] if rows else None
+        if not rows:
+            return None
+        row = rows[0]
+        if include_segments:
+            row["segments"] = _parse_segments(row.pop("segments_json", None))
+        return row
+
+
+def find_recent_media_message(
+    db_path: str,
+    chat_id: str,
+    *,
+    user_id: int,
+    before_time: float,
+    after_time: float,
+    limit: int = 20,
+) -> dict[str, Any] | None:
+    """返回当前会话、同一发送者在时间窗口内最新的带图片消息（含原始消息段）。"""
+    limit = max(1, min(int(limit), 100))
+    conn, _ = _connection(db_path)
+    with closing(conn):
+        sql = f"""
+            SELECT {_MESSAGE_COLUMNS}, m.segments_json
+            FROM messages m
+            WHERE m.chat_id = ?
+              AND m.user_id = ?
+              AND m.created_at < ?
+              AND m.created_at >= ?
+              AND m.segments_json IS NOT NULL
+              AND m.segments_json != ''
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT ?
+        """
+        rows = _select_columns(
+            conn,
+            sql,
+            (chat_id, int(user_id), float(before_time), float(after_time), limit),
+        )
+        for row in rows:
+            segments = _parse_segments(row.pop("segments_json", None))
+            if any(
+                str(segment.get("type") or "") in ("image", "mface")
+                for segment in segments
+            ):
+                row["segments"] = segments
+                return row
+        return None
 
 
 def list_messages_between(

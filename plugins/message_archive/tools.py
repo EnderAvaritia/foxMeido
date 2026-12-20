@@ -10,6 +10,8 @@ from typing import Any
 from nonebot.log import logger
 
 from plugins.chat.tools import ToolContext, ToolRegistry, ToolResult
+from plugins.protocol import ChatRef
+from plugins.protocol.media import is_image_segment
 
 from . import get_archive_config
 from .store import get_message_by_id, list_messages_between, search_messages
@@ -50,6 +52,29 @@ def _parse_message_id(value: Any) -> int | None:
     else:
         return None
     return number if number >= 0 else None
+
+
+def _parse_image_index(value: Any) -> int | None:
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value.isdigit():
+            return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+def _chat_ref_from_chat_id(chat_id: str) -> ChatRef | None:
+    scene, _, peer = (chat_id or "").partition(":")
+    if scene not in ("group", "private") or not peer.isdigit():
+        return None
+    return ChatRef(scene=scene, peer_id=int(peer))
 
 
 def _format_time(timestamp: Any, fmt: str = "%Y-%m-%d %H:%M") -> str:
@@ -210,7 +235,11 @@ async def _get_message_handler(
 
     try:
         row = await asyncio.to_thread(
-            get_message_by_id, config.db_path, chat_id, message_id
+            get_message_by_id,
+            config.db_path,
+            chat_id,
+            message_id,
+            include_segments=True,
         )
     except Exception as exc:  # noqa: BLE001 - 不向模型暴露内部异常细节
         logger.warning("归档消息查询工具失败: {}: {}", type(exc).__name__, exc)
@@ -232,7 +261,125 @@ async def _get_message_handler(
         f"时间：{_format_time(row.get('created_at'), '%Y-%m-%d %H:%M:%S')}",
         f"内容：{content}",
     ]
+    images = [
+        segment for segment in row.get("segments") or [] if is_image_segment(segment)
+    ]
+    if images:
+        lines.append(
+            f"图片：共 {len(images)} 张"
+            f"（查看图片请调用 chat_get_message_image，image_index 从 0 开始）"
+        )
     return ToolResult("\n".join(lines))
+
+
+async def _get_message_image_handler(
+    args: dict[str, Any], context: ToolContext
+) -> ToolResult:
+    config, chat_id, error = _prepare_context(context)
+    if error:
+        return ToolResult(error)
+
+    message_id = _parse_message_id(args.get("message_id"))
+    if message_id is None:
+        return ToolResult("message_id 必须是数字")
+    image_index = _parse_image_index(args.get("image_index"))
+    if image_index is None:
+        return ToolResult("image_index 必须是非负整数（从 0 开始）")
+
+    chat_config = context.config
+    if chat_config is not None and not getattr(
+        chat_config, "vision_enabled", False
+    ):
+        return ToolResult("当前未启用图片理解（CHAT_VISION_ENABLED=false），无法查看图片")
+    bot = context.bot
+    if bot is None:
+        return ToolResult("当前无法访问消息平台，无法读取历史图片")
+    chat_ref = _chat_ref_from_chat_id(chat_id)
+    if chat_ref is None:
+        return ToolResult("无法确定当前会话，不能读取历史图片")
+
+    segments: list[Any] = []
+    try:
+        row = await asyncio.to_thread(
+            get_message_by_id,
+            config.db_path,
+            chat_id,
+            message_id,
+            include_segments=True,
+        )
+        if row is not None:
+            segments = list(row.get("segments") or [])
+    except Exception as exc:  # noqa: BLE001 - 归档读取失败仍可回源平台
+        logger.warning(
+            "读取归档消息图片失败 message_id={}: {}: {}",
+            message_id,
+            type(exc).__name__,
+            exc,
+        )
+
+    if not any(is_image_segment(segment) for segment in segments):
+        try:
+            from plugins.protocol.media import fetch_message_segments
+
+            segments = await fetch_message_segments(
+                bot, chat_ref, message_id
+            )
+        except Exception as exc:  # noqa: BLE001 - 平台历史可能已失效
+            logger.warning(
+                "回源读取消息图片失败 message_id={}: {}: {}",
+                message_id,
+                type(exc).__name__,
+                exc,
+            )
+
+    images = [
+        segment for segment in segments if is_image_segment(segment)
+    ]
+    if not images:
+        return ToolResult(
+            f"消息 #{message_id} 中没有找到图片（可能是不含图片的消息，或平台历史已失效）"
+        )
+    if image_index >= len(images):
+        return ToolResult(
+            f"消息 #{message_id} 共有 {len(images)} 张图片，"
+            f"image_index 需在 0~{len(images) - 1} 之间"
+        )
+
+    max_bytes = getattr(chat_config, "vision_max_image_bytes", 0) or 5 * 1024 * 1024
+    timeout = getattr(chat_config, "vision_timeout_seconds", 0) or 15.0
+    try:
+        from plugins.chat.history_images import load_message_image_data_urls
+
+        data_urls = await load_message_image_data_urls(
+            bot,
+            chat=chat_ref,
+            message_seq=message_id,
+            segments=segments,
+            image_index=image_index,
+            max_images=1,
+            max_bytes=max_bytes,
+            timeout=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 - 不向模型暴露内部异常细节
+        logger.warning(
+            "读取历史图片失败 message_id={} index={}: {}: {}",
+            message_id,
+            image_index,
+            type(exc).__name__,
+            exc,
+        )
+        data_urls = []
+    if not data_urls:
+        return ToolResult(
+            f"消息 #{message_id} 的第 {image_index + 1} 张图片下载失败（链接可能已失效，可请用户重发）"
+        )
+    return ToolResult(
+        text=(
+            f"已读取消息 #{message_id} 的第 {image_index + 1}/{len(images)} 张图片"
+            f"（image_index={image_index}），图片内容已随下一条消息提供。"
+        ),
+        model_images=data_urls,
+    )
 
 
 def register_archive_tools(registry: ToolRegistry) -> None:
@@ -296,8 +443,9 @@ def register_archive_tools(registry: ToolRegistry) -> None:
         "chat_get_message",
         (
             "在当前会话的归档聊天记录中按平台消息 ID 精确查找单条消息，返回"
-            "发送者昵称、QQ 号、时间和完整内容。用户询问某个 message_id / 消息 ID "
-            "是谁发的或内容是什么时调用。只读，只能查询当前会话。"
+            "发送者昵称、QQ 号、时间、完整内容以及所含图片数量。用户询问某个 "
+            "message_id / 消息 ID 是谁发的、内容是什么或想看某条历史消息里的图片时调用。"
+            "只读，只能查询当前会话。"
         ),
         {
             "type": "object",
@@ -310,4 +458,29 @@ def register_archive_tools(registry: ToolRegistry) -> None:
             "required": ["message_id"],
         },
         _get_message_handler,
+    )
+    registry.register(
+        "chat_get_message_image",
+        (
+            "读取当前会话某条历史消息中的图片，图片会作为多模态输入直接提供给你查看。"
+            "先用 chat_read_messages / chat_search_messages / chat_get_message 找到"
+            "含图片的消息 ID，再调用本工具；image_index 是图片在该消息内的序号"
+            "（从 0 开始，默认 0）。用户让你看历史记录里的某张图时调用。"
+            "只读，只能读取当前会话；需要启用图片理解（CHAT_VISION_ENABLED）。"
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "message_id": {
+                    "type": "string",
+                    "description": "包含图片的消息 ID（数字，也可以传字符串）",
+                },
+                "image_index": {
+                    "type": "integer",
+                    "description": "可选，该消息中第几张图片，从 0 开始，默认 0",
+                },
+            },
+            "required": ["message_id"],
+        },
+        _get_message_image_handler,
     )

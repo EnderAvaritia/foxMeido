@@ -196,6 +196,42 @@ def build_tool_registry(
     return registry
 
 
+async def _run_tool(
+    name: str,
+    arguments: str,
+    user_key: str,
+    *,
+    session: str = "",
+    config: ChatConfig | None = None,
+    bot: Any | None = None,
+) -> ToolResult:
+    """执行一次工具调用并返回完整结果。"""
+    registry = build_tool_registry(user_key, session=session, config=config)
+    return await registry.execute(
+        name,
+        arguments,
+        ToolContext(
+            user_key=user_key, session=session, bot=bot, config=config
+        ),
+    )
+
+
+class _ToolExecution(tuple):
+    """兼容旧 (text, image) 返回值的元组，同时携带供模型查看的图片。"""
+
+    model_images: list[str]
+
+    def __new__(
+        cls,
+        text: str,
+        image: bytes | None,
+        model_images: list[str] | None = None,
+    ) -> "_ToolExecution":
+        instance = super().__new__(cls, (text, image))
+        instance.model_images = list(model_images or [])
+        return instance
+
+
 async def _execute_tool(
     name: str,
     arguments: str,
@@ -203,13 +239,22 @@ async def _execute_tool(
     *,
     session: str = "",
     config: ChatConfig | None = None,
+    bot: Any | None = None,
 ) -> tuple[str, bytes | None]:
     """执行一次工具调用，返回 (给模型的结果文本, 生成的图片二进制或 None)。"""
-    registry = build_tool_registry(user_key, session=session, config=config)
-    result = await registry.execute(
-        name, arguments, ToolContext(user_key=user_key, session=session)
+    result = await _run_tool(
+        name,
+        arguments,
+        user_key,
+        session=session,
+        config=config,
+        bot=bot,
     )
-    return result.text, (result.images[0] if result.images else None)
+    return _ToolExecution(
+        result.text,
+        result.images[0] if result.images else None,
+        result.model_images,
+    )
 
 
 async def call_llm(
@@ -308,6 +353,7 @@ async def generate_reply(
     user_key: str | None = None,
     quoted_text: str = "",
     image_data_urls: list[str] | None = None,
+    bot: Any | None = None,
 ) -> ChatResult:
     """生成一次回复（支持引用/图片上下文与工具调用），并在成功后写入会话历史。"""
     if not config.ready:
@@ -362,6 +408,7 @@ async def generate_reply(
     total_calls = 0
     images: list[bytes] = []
     reply_text = ""
+    inline_images_used = len(image_data_urls or [])
 
     for round_index in range(effective_rounds + 1):
         round_tools = tools if round_index < effective_rounds else None
@@ -384,6 +431,7 @@ async def generate_reply(
                 "tool_calls": tool_calls,
             }
         )
+        round_tool_images: list[tuple[str, list[str]]] = []
         for call_index, call in enumerate(tool_calls):
             if not isinstance(call, dict):
                 continue
@@ -397,15 +445,21 @@ async def generate_reply(
             if call_index >= max_calls or total_calls >= total_budget:
                 result_text = "超过单轮工具调用上限，已跳过"
                 image_data = None
+                model_images: list[str] = []
             else:
                 total_calls += 1
                 try:
-                    result_text, image_data = await _execute_tool(
+                    execution = await _execute_tool(
                         name,
                         arguments,
                         effective_user_key,
                         session=session,
                         config=config,
+                        bot=bot,
+                    )
+                    result_text, image_data = execution
+                    model_images = list(
+                        getattr(execution, "model_images", []) or []
                     )
                 except Exception as exc:  # noqa: BLE001 - 单次工具异常不影响整轮回复
                     logger.warning(
@@ -416,6 +470,7 @@ async def generate_reply(
                     )
                     result_text = f"工具执行失败（{type(exc).__name__}）"
                     image_data = None
+                    model_images = []
 
             if image_data:
                 images.append(image_data)
@@ -424,6 +479,31 @@ async def generate_reply(
                     "role": "tool",
                     "tool_call_id": call_id,
                     "content": result_text,
+                }
+            )
+            if model_images:
+                round_tool_images.append((name, model_images))
+        for tool_name, model_images in round_tool_images:
+            if not config.vision_enabled:
+                continue
+            remaining = max(0, config.vision_max_images - inline_images_used)
+            if remaining <= 0:
+                continue
+            selected = model_images[:remaining]
+            inline_images_used += len(selected)
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"[工具 {tool_name} 返回的图片，请结合图片回答用户]",
+                        },
+                        *[
+                            {"type": "image_url", "image_url": {"url": url}}
+                            for url in selected
+                        ],
+                    ],
                 }
             )
 

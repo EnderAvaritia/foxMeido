@@ -6,6 +6,7 @@ import asyncio
 import base64
 import re
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 from nonebot.log import logger
@@ -23,6 +24,20 @@ _ALLOWED_IMAGE_TYPES = {
     "image/gif",
     "image/webp",
 }
+_MAX_IMAGE_REDIRECTS = 4
+
+
+def _sniff_image_mime(content: bytes) -> str:
+    """按文件头识别图片类型，兼容不返回 image/* 头部的图床/CDN。"""
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
 
 
 def _iter_segments(value: Any) -> list[Any]:
@@ -172,24 +187,24 @@ def _image_urls_from_segments(segments: list[Any]) -> list[str]:
     return urls
 
 
-def extract_image_urls(event: Any) -> list[str]:
-    """提取当前消息及引用消息中的图片 URL（去重保序）。"""
+def extract_current_image_urls(event: Any) -> list[str]:
+    """仅提取当前消息（不含引用消息）中的图片 URL（去重保序）。"""
     urls: list[str] = []
     for segment in _iter_segments(getattr(event, "original_message", None)):
         seg_type, _ = _segment_parts(segment)
         if seg_type == "reply":
             continue
         urls.extend(_image_urls_from_segments([segment]))
+    return list(dict.fromkeys(urls))
 
+
+def extract_image_urls(event: Any) -> list[str]:
+    """提取当前消息及引用消息中的图片 URL（去重保序）。"""
+    urls = extract_current_image_urls(event)
     reply = _reply_from_event(event)
     if reply is not None:
         urls.extend(_image_urls_from_segments(_iter_segments(reply)))
-
-    deduped: list[str] = []
-    for url in urls:
-        if url not in deduped:
-            deduped.append(url)
-    return deduped
+    return list(dict.fromkeys(urls))
 
 
 def _image_client_kwargs(timeout: float) -> dict[str, Any]:
@@ -211,35 +226,52 @@ async def _fetch_image_bytes(
     *,
     require_content_type: bool = False,
 ) -> tuple[bytes, str] | None:
-    if not await is_safe_public_url_async(url):
-        logger.warning("跳过不安全的图片地址")
-        return None
+    current_url = url
     try:
-        async with client.stream("GET", url) as response:
-            if not 200 <= response.status_code < 300:
+        for _ in range(_MAX_IMAGE_REDIRECTS + 1):
+            if not await is_safe_public_url_async(current_url):
+                logger.warning("跳过不安全的图片地址")
                 return None
-            content_type = (
-                response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            )
+            async with client.stream("GET", current_url) as response:
+                status = response.status_code
+                if status in (301, 302, 303, 307, 308):
+                    location = response.headers.get("location")
+                    if not location:
+                        return None
+                    next_url = urljoin(current_url, location.strip())
+                    if next_url == current_url:
+                        return None
+                    current_url = next_url
+                    continue
+                if not 200 <= status < 300:
+                    return None
+                content_type = (
+                    response.headers.get("content-type", "")
+                    .split(";", 1)[0]
+                    .strip()
+                    .lower()
+                )
+                if require_content_type and content_type not in _ALLOWED_IMAGE_TYPES:
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return None
+                    chunks.append(chunk)
+            content = b"".join(chunks)
+            if not content:
+                return None
+            if content_type in _ALLOWED_IMAGE_TYPES:
+                return content, content_type
             if require_content_type:
-                if content_type not in _ALLOWED_IMAGE_TYPES:
-                    return None
-            elif content_type:
-                if not content_type.startswith("image/"):
-                    return None
-                if content_type not in _ALLOWED_IMAGE_TYPES:
-                    return None
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in response.aiter_bytes():
-                total += len(chunk)
-                if total > max_bytes:
-                    return None
-                chunks.append(chunk)
-        content = b"".join(chunks)
-        if not content:
+                return None
+            sniffed = _sniff_image_mime(content)
+            if sniffed:
+                return content, sniffed
             return None
-        return content, content_type or "image/jpeg"
+        return None
     except Exception as exc:  # noqa: BLE001 - 单张图片下载失败不影响对话
         logger.warning("下载 AI 图片失败: {}: {}", type(exc).__name__, exc)
         return None
@@ -264,6 +296,19 @@ def image_bytes_to_data_urls(images: list[tuple[bytes, str]]) -> list[str]:
         f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
         for content, mime in images
     ]
+
+
+async def fetch_image_data_url(
+    url: str,
+    *,
+    max_bytes: int = 5 * 1024 * 1024,
+    timeout: float = 15.0,
+) -> str | None:
+    """下载单张图片并返回 data URL；失败返回 None。"""
+    if not url:
+        return None
+    async with httpx.AsyncClient(**_image_client_kwargs(timeout)) as client:
+        return await _download_image_data_url(client, url, max_bytes)
 
 
 async def load_image_data_urls(
