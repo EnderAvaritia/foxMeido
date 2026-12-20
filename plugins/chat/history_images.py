@@ -35,21 +35,52 @@ from .context import fetch_image_data_url
 RECENT_MEDIA_LOOKBACK_SECONDS = 5 * 60
 RECENT_MEDIA_MESSAGE_LIMIT = 20
 
-# 与 HyperBot 的近期媒体追问判断保持一致，并补充常见中文指代表达。
-# 覆盖“看图 / 看图片 / 刚才那张图 / 图里是什么”等自然说法；单字“图”
-# 不单独匹配，避免“图书馆”等无关词误触发。
+# 近期媒体追问意图判断（不调用模型，低延迟）。
+# 单字“图”排除“图书馆”，避免无关词误触发；更宽泛的动词与指代组合
+# 由 _MEDIA_ACTION_RE + _MEDIA_REFERENCE_RE 负责，例如
+# “翻译一下图上的字”“评价一下刚才那张照片”“我发的那个你看到了吗”。
 _RECENT_MEDIA_QUERY_RE = re.compile(
     r"(?:"
-    r"分析|解析|识别|总结|读取|提取|处理|解释|描述|"
+    r"分析|解析|识别|描述|形容|解读|辨认|总结|读取|提取|处理|解释|"
     r"看看|看下|看一下|瞧|瞅|"
-    r"看.{0,8}(?:图|图片|照片|相片|截图|画面)|"
-    r"(?:这|那|这个|那个|上面(?:的)?)(?:张|个)?(?:图|图片|照片|相片|截图|画面)|"
-    r"(?:刚才|刚刚|刚|上一条).{0,10}(?:图|图片|照片|相片|截图|画面)|"
-    r"(?:图|图片|照片|相片|截图|画面)(?:里|中|上|内容|是什么|是啥|有什么|有啥)|"
+    r"看.{0,8}(?:图(?!书)|图片|照片|相片|截图|画面)|"
+    r"(?:这|那|这个|那个|上面(?:的)?)(?:张|个|幅)?(?:图(?!书)|图片|照片|相片|截图|画面)|"
+    r"(?:刚才|刚刚|刚|上一条|前面|之前).{0,10}(?:图(?!书)|图片|照片|相片|截图|画面|那个|这个|那张|这张)|"
+    r"(?:我|刚才|刚刚|刚|上一条).{0,8}(?:发|拍|传)的?(?:那张|这张|那个|这个|图(?!书)|图片|照片|相片|截图|画面)|"
+    r"(?:图(?!书)|图片|照片|相片|截图|画面)(?:里|中|上|内容|是什么|是啥|有什么|有啥|怎么样|如何|好看|写了什么|写的什么|画了什么)|"
+    r"上面.{0,10}(?:什么|啥|谁|哪|多少|写了|画的|文字|内容)|"
+    r"里面.{0,6}(?:什么|啥|谁|哪|多少|写了|画的|文字|内容)|"
     r"这个文件|那个文件|上面的|刚才的|刚刚的|上一条|"
+    r"(?:这个|那个|这张|那张|它)(?:呢|怎么样|如何|咋样)|"
     r"这(?:是|张|个)?(?:什么|啥)|那(?:是|张|个)?(?:什么|啥)|"
-    r"\b(?:image|images|photo|photos|picture|pictures|screenshot|screenshots)\b|"
-    r"analy[sz]e|summari[sz]e|extract|describe|read\s+(?:it|this)|take\s+a\s+look"
+    r"\b(?:image|images|photo|photos|picture|pictures|screenshot|screenshots|attached)\b|"
+    r"analy[sz]e|summari[sz]e|extract|describe|identify|recogni[sz]e|"
+    r"read\s+(?:it|this)|take\s+a\s+look|what(?:'s|\s+is)\s+(?:in|on)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# 宽泛视觉动作 + 图片/近期指代组合，覆盖“翻译/评价/说说/介绍/找/读/看”等。
+_MEDIA_ACTION_RE = re.compile(
+    r"(?:"
+    r"看(?:看|下|一下|一眼|图|这|那|它|上面|刚才|发的|拍的|见|得见|清|懂)|"
+    r"瞧|瞅|"
+    r"读(?:一下|读|图|这|那|上面|它)|"
+    r"认(?:一下|一认|出|识)|"
+    r"描述|形容|分析|解析|识别|解读|解释|总结|概括|提取|读取|处理|"
+    r"翻译|评价|点评|说说|讲讲|介绍|说明|判断|猜|理解|检查|观察|欣赏|辨认|对比|比较|"
+    r"找(?:一下|找|图|这|那|上面)|"
+    r"describe|analy[sz]e|explain|summari[sz]e|extract|translate|identify|recogni[sz]e|"
+    r"look\s+at|take\s+a\s+look|tell\s+me|what\s+(?:is|are)|what's"
+    r")",
+    re.IGNORECASE,
+)
+_MEDIA_REFERENCE_RE = re.compile(
+    r"(?:"
+    r"图片|照片|相片|截图|画面|图像|影像|表情包|图(?!书)|"
+    r"刚才|刚刚|上一条|上面|前面|我刚|我(?:发|拍|传)的|"
+    r"(?:这|那)(?:张|个|幅|段|里|中|上)|这个|那个|它|"
+    r"\b(?:image|images|photo|photos|picture|pictures|screenshot|screenshots|attached)\b"
     r")",
     re.IGNORECASE,
 )
@@ -64,8 +95,16 @@ class ImageSource:
 
 
 def recent_media_query(text: str) -> bool:
-    """判断无图消息是否像是在追问最近的图片。"""
-    return bool(_RECENT_MEDIA_QUERY_RE.search((text or "").strip()))
+    """判断无图消息是否像是在追问最近的图片/照片。"""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if _RECENT_MEDIA_QUERY_RE.search(cleaned):
+        return True
+    return bool(
+        _MEDIA_ACTION_RE.search(cleaned)
+        and _MEDIA_REFERENCE_RE.search(cleaned)
+    )
 
 
 async def _archived_segments(chat_id: str, message_id: int) -> list[dict[str, Any]]:
