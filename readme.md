@@ -505,13 +505,13 @@ python scripts/fix_curator_db.py
 
 开启后会归档收到的群聊/私聊文本消息到独立 SQLite（`data/db/message_archive.db`），并建立 FTS5 全文索引。搜索仅在当前群聊/私聊范围内进行；SQLite 不支持 FTS5 或查询过短时自动回退 `LIKE`。
 
-同时开启 AI 对话（`CHAT_ENABLED=true`）后，对话模型会自动获得三个只读归档工具：`chat_read_messages`（按日期读取当前会话消息，默认今天，可用 `user` 按昵称/QQ 过滤）、`chat_search_messages`（关键词搜索）和 `chat_get_message`（按平台消息 ID 查发送者与内容）。可用于“总结今天的发言”“某条消息是谁发的”这类请求；工具严格限定在当前会话内，设置 `CHAT_ARCHIVE_TOOLS_ENABLED=false` 可关闭。
+同时开启 AI 对话（`CHAT_ENABLED=true`）后，对话模型会自动获得三个只读归档工具：`chat_read_messages`（按日期读取当前会话消息，默认今天，可用 `user` 按昵称/QQ 过滤）、`chat_search_messages`（关键词搜索）和 `chat_get_message`（按平台消息 ID 查发送者与内容）。可用于“总结今天的发言”“某条消息是谁发的”这类请求；工具严格限定在当前会话内，设置 `CHAT_ARCHIVE_TOOLS_ENABLED=false` 可关闭。归档命令与 `chat_read_messages` / `chat_search_messages` 的返回条数统一由 `MESSAGE_ARCHIVE_MAX_RESULTS` 控制（默认 5，不设硬编码上限；工具传入的 `limit` 不会超过该配置）。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `MESSAGE_ARCHIVE_ENABLED` | `false` | 是否启用消息归档 |
 | `MESSAGE_ARCHIVE_DB_PATH` | `data/db/message_archive.db` | 归档 SQLite 路径 |
-| `MESSAGE_ARCHIVE_MAX_RESULTS` | `5` | 搜索/最近消息返回条数（最大 20） |
+| `MESSAGE_ARCHIVE_MAX_RESULTS` | `5` | 搜索/最近消息及 AI 归档工具返回条数（默认 5，无硬编码上限） |
 
 ```text
 archive <关键字>

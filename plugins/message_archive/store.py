@@ -226,7 +226,7 @@ def search_messages(
     query = (query or "").strip()
     if not query:
         return []
-    limit = max(1, min(int(limit), 50))
+    limit = max(1, int(limit))
     conn, fts_ok = _connection(db_path)
     with closing(conn):
         rows: list[dict[str, Any]] = []
@@ -246,7 +246,7 @@ def list_recent_messages(
     limit: int = 5,
 ) -> list[dict[str, Any]]:
     """列出当前会话最近归档的消息。"""
-    limit = max(1, min(int(limit), 50))
+    limit = max(1, int(limit))
     conn, _ = _connection(db_path)
     with closing(conn):
         sql = f"""
@@ -291,7 +291,7 @@ def list_messages_between(
     超出 ``limit`` 时保留最新的 ``limit`` 条。``user`` 可按 QQ 号精确匹配
     或按昵称子串过滤。返回 ``(消息列表, 过滤后总条数)``。
     """
-    limit = max(1, min(int(limit), 200))
+    limit = max(1, int(limit))
     conn, _ = _connection(db_path)
     with closing(conn):
         where = ["m.chat_id = ?", "m.created_at >= ?", "m.created_at < ?"]

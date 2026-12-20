@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any
 
 from nonebot.log import logger
 
@@ -16,9 +16,6 @@ from .store import get_message_by_id, list_messages_between, search_messages
 
 _MAX_CONTENT_CHARS = 300
 _MAX_MESSAGE_CONTENT_CHARS = 1000
-_MAX_OUTPUT_CHARS = 3600
-_MAX_READ_LIMIT = 100
-_MAX_SEARCH_LIMIT = 20
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -84,24 +81,6 @@ def _format_message_line(
     return f"[{_format_time(row.get('created_at'), time_fmt)}] {sender}{id_part}: {content}"
 
 
-def _limit_lines(
-    rows: list[dict[str, Any]],
-    *,
-    line_builder: Callable[[dict[str, Any]], str],
-) -> tuple[list[str], int]:
-    """从最新消息向前收集，直到达到输出字符预算；返回 (正序行, 省略条数)。"""
-    kept: list[str] = []
-    used = 0
-    for row in reversed(rows):
-        line = line_builder(row)
-        if kept and used + len(line) + 1 > _MAX_OUTPUT_CHARS:
-            break
-        kept.append(line)
-        used += len(line) + 1
-    kept.reverse()
-    return kept, len(rows) - len(kept)
-
-
 def _resolve_day(value: Any) -> tuple[float, float, str] | None:
     """解析 date 参数为 [start, end) 时间戳与日期文本。"""
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -152,7 +131,9 @@ async def _read_messages_handler(
     start, end, date_text = resolved
     user = args.get("user")
     user = user.strip() if isinstance(user, str) else ""
-    limit = _parse_limit(args.get("limit"), _MAX_READ_LIMIT, _MAX_READ_LIMIT)
+    limit = _parse_limit(
+        args.get("limit"), config.max_results, config.max_results
+    )
 
     try:
         rows, total = await asyncio.to_thread(
@@ -172,15 +153,14 @@ async def _read_messages_handler(
         target = f"「{user}」的" if user else ""
         return ToolResult(f"{date_text} 没有{target}归档消息")
 
-    builder = lambda row: _format_message_line(row, compact=True)  # noqa: E731
-    lines, omitted = _limit_lines(rows, line_builder=builder)
+    lines = [_format_message_line(row, compact=True) for row in rows]
     header = f"{date_text} 当前会话归档消息"
     if user:
         header += f"（发言人：{user}）"
     shown = len(lines)
-    hidden = max(total - shown, omitted)
+    hidden = max(total - shown, 0)
     if hidden > 0:
-        header += f"：共 {total} 条，受输出长度限制仅显示最近 {shown} 条"
+        header += f"：共 {total} 条，仅返回最近 {shown} 条"
     else:
         header += f"（共 {total} 条，按时间正序）："
     return ToolResult("\n".join([header, *lines]))
@@ -197,7 +177,9 @@ async def _search_messages_handler(
     if not isinstance(query, str) or not query.strip():
         return ToolResult("请提供要搜索的关键词")
     query = query.strip()
-    limit = _parse_limit(args.get("limit"), 10, _MAX_SEARCH_LIMIT)
+    limit = _parse_limit(
+        args.get("limit"), config.max_results, config.max_results
+    )
 
     try:
         rows = await asyncio.to_thread(
@@ -210,12 +192,9 @@ async def _search_messages_handler(
     if not rows:
         return ToolResult(f"当前会话归档中未找到包含「{query}」的消息")
 
-    builder = lambda row: _format_message_line(row, use_snippet=True)  # noqa: E731
-    lines, omitted = _limit_lines(rows, line_builder=builder)
-    header = f"归档搜索「{query}」（找到 {len(rows)} 条"
-    if omitted > 0:
-        header += f"，受输出长度限制仅显示 {len(lines)} 条"
-    return ToolResult("\n".join([header + "）：", *lines]))
+    lines = [_format_message_line(row, use_snippet=True) for row in rows]
+    header = f"归档搜索「{query}」（找到 {len(rows)} 条）："
+    return ToolResult("\n".join([header, *lines]))
 
 
 async def _get_message_handler(
@@ -278,7 +257,10 @@ def register_archive_tools(registry: ToolRegistry) -> None:
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "最多返回的消息条数，1-100，默认 100",
+                    "description": (
+                        "最多返回的消息条数；默认和上限均为 MESSAGE_ARCHIVE_MAX_RESULTS"
+                        "（未配置时默认 5）"
+                    ),
                 },
             },
         },
@@ -300,7 +282,10 @@ def register_archive_tools(registry: ToolRegistry) -> None:
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "最多返回条数，1-20，默认 10",
+                    "description": (
+                        "最多返回条数；默认和上限均为 MESSAGE_ARCHIVE_MAX_RESULTS"
+                        "（未配置时默认 5）"
+                    ),
                 },
             },
             "required": ["query"],

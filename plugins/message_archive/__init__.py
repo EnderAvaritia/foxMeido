@@ -3,7 +3,7 @@
 配置（.env）：
     MESSAGE_ARCHIVE_ENABLED      是否归档收到的消息（默认 false）
     MESSAGE_ARCHIVE_DB_PATH      归档 SQLite 路径（默认 data/db/message_archive.db）
-    MESSAGE_ARCHIVE_MAX_RESULTS  搜索/最近消息返回条数（默认 5，最大 20）
+    MESSAGE_ARCHIVE_MAX_RESULTS  搜索/最近消息及归档工具返回条数（默认 5，不设硬编码上限）
 
 命令：
     archive [关键字]             搜索归档；不带关键字时显示最近消息
@@ -51,7 +51,7 @@ def get_archive_config() -> ArchiveConfig:
     return ArchiveConfig(
         enabled=_env_bool("MESSAGE_ARCHIVE_ENABLED", "false"),
         db_path=db_path,
-        max_results=_env_int("MESSAGE_ARCHIVE_MAX_RESULTS", 5, minimum=1, maximum=20),
+        max_results=_env_int("MESSAGE_ARCHIVE_MAX_RESULTS", 5, minimum=1),
     )
 
 
