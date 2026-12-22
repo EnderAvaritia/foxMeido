@@ -30,9 +30,11 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from nonebot import get_bots
-from nonebot.internal.matcher import current_bot
+from nonebot.exception import FinishedException
+from nonebot.internal.matcher import current_bot, current_event
 from nonebot.log import logger
 
+from plugins import bot_messages
 from plugins.env_utils import _read_dotenv
 
 from .errors import is_send_exception, wrap_send_error
@@ -104,6 +106,50 @@ def select_bot(
     return None
 
 
+def _chat_key(ref: ChatRef) -> str:
+    return f"{ref.scene}:{ref.peer_id}"
+
+
+def _record_sent_result(
+    result: Any,
+    *,
+    chat_key: str,
+    source: str,
+) -> None:
+    """解析平台返回的消息 ID 并登记来源；失败不影响正常发送。"""
+    message_id = bot_messages.extract_message_id(result)
+    if message_id is None or not chat_key:
+        return
+    try:
+        bot_messages.record_sent(chat_key, message_id, source)
+    except Exception as exc:  # noqa: BLE001 - 登记失败不能影响消息发送
+        logger.debug("登记已发消息来源失败: {}: {}", type(exc).__name__, exc)
+
+
+def _record_matcher_sent(
+    result: Any,
+    *,
+    event: Any | None,
+    source: str,
+) -> None:
+    target = event
+    if target is None:
+        try:
+            target = current_event.get()
+        except LookupError:
+            return
+    try:
+        received = receive(target)
+    except Exception as exc:  # noqa: BLE001 - 事件解析失败按无法登记处理
+        logger.debug("解析已发消息会话失败: {}: {}", type(exc).__name__, exc)
+        return
+    if received is None:
+        return
+    _record_sent_result(
+        result, chat_key=_chat_key(received.chat), source=source
+    )
+
+
 async def send(
     message: MessageLike,
     *,
@@ -114,6 +160,7 @@ async def send(
     adapter: str | None = None,
     self_id: str | None = None,
     finish: bool = False,
+    source: str = bot_messages.SOURCE_PLUGIN,
     **kwargs: Any,
 ) -> bool:
     """发送消息：有 matcher 时回复当前事件，否则按 target/event 主动发送。
@@ -126,7 +173,8 @@ async def send(
         bot: 显式指定 Bot；不传时 matcher 分支用 current_bot，
             主动分支用 select_bot 从 get_bots() 里筛选。
         adapter / self_id: 主动发送时限定 Bot 的协议端 / self_id。
-        finish: True 时调用 matcher.finish 并结束事件处理。
+        finish: True 时发送后结束事件处理并抛出 FinishedException。
+        source: 消息来源标记（默认 plugin；AI 对话传 chat），用于引用唤醒判断。
 
     Returns:
         bool: matcher 分支发送成功返回 True；主动分支 call_api 成功返回 True，
@@ -140,11 +188,13 @@ async def send(
         active_bot = bot or current_bot.get()
         exported = await export(message, active_bot)
         try:
+            result = await matcher.send(exported, **kwargs)
+            _record_matcher_sent(result, event=event, source=source)
             if finish:
-                await matcher.finish(exported, **kwargs)
-            else:
-                await matcher.send(exported, **kwargs)
+                raise FinishedException
             return True
+        except FinishedException:
+            raise
         except Exception as exc:
             if is_send_exception(exc):
                 raise wrap_send_error(exc) from exc
@@ -182,7 +232,8 @@ async def send(
             return False
 
         payload["group_id" if ref.scene == "group" else "user_id"] = ref.peer_id
-        await active_bot.call_api(api, **payload)
+        result = await active_bot.call_api(api, **payload)
+        _record_sent_result(result, chat_key=_chat_key(ref), source=source)
         return True
     except Exception as exc:
         if is_send_exception(exc):

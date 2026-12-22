@@ -6,6 +6,8 @@ config.py - AI 对话配置
     CHAT_WAKE_AT_ENABLED  群聊 @机器人 唤醒（默认 false）
     CHAT_WAKE_NAME_ENABLED 群聊以 NICKNAME 中的昵称开头唤醒（默认 false）
     CHAT_WAKE_REPLY_ENABLED 群聊引用回复机器人消息时唤醒（默认 false）
+    CHAT_WAKE_REPLY_TARGETS 引用唤醒目标：ai（默认，仅 AI 回复，插件回复不唤醒）/ all（旧行为）
+    CHAT_REPLY_WAKE_UNKNOWN 引用来源未知时（如重启后）：legacy（默认旧行为）/ ignore（不唤醒）
     CHAT_API_BASE         OpenAI-compatible API 地址（默认 https://api.openai.com/v1）
     CHAT_API_KEY          API Key（启用时必填）
     CHAT_MODEL            模型名（默认 gpt-4o-mini）
@@ -148,6 +150,8 @@ class ChatConfig:
     tool_model: str = ""
     tool_supports_vision: bool = False
     wake_reply_enabled: bool = False
+    wake_reply_targets: str = "ai"
+    reply_wake_unknown: str = "legacy"
     max_retries: int = 2
     file_read_enabled: bool = True
     file_max_files: int = 2
@@ -286,6 +290,12 @@ def _float_env(
     return _env_float(key, default, minimum=minimum, maximum=maximum)
 
 
+def _choice_env(key: str, default: str, choices: set[str]) -> str:
+    """读取枚举配置；非法值回退默认值。"""
+    raw = _read_dotenv(key).strip().lower()
+    return raw if raw in choices else default
+
+
 def parse_group_ids(raw: str) -> frozenset[int]:
     """解析逗号/空格分隔的群号列表。"""
     result: set[int] = set()
@@ -393,6 +403,12 @@ def get_chat_config() -> ChatConfig:
         wake_at_enabled=_env_bool("CHAT_WAKE_AT_ENABLED", "false"),
         wake_name_enabled=_env_bool("CHAT_WAKE_NAME_ENABLED", "false"),
         wake_reply_enabled=_env_bool("CHAT_WAKE_REPLY_ENABLED", "false"),
+        wake_reply_targets=_choice_env(
+            "CHAT_WAKE_REPLY_TARGETS", "ai", {"ai", "all"}
+        ),
+        reply_wake_unknown=_choice_env(
+            "CHAT_REPLY_WAKE_UNKNOWN", "legacy", {"legacy", "ignore"}
+        ),
         api_base=api_base,
         api_key=api_key,
         model=model,

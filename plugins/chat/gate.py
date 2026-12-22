@@ -5,6 +5,12 @@ gate.py - AI 对话触发条件判断
     CHAT_WAKE_AT_ENABLED    消息 @机器人
     CHAT_WAKE_NAME_ENABLED  消息以 NICKNAME 中的昵称开头
     CHAT_WAKE_REPLY_ENABLED 引用回复机器人消息
+
+引用回复机器人消息时，结合已发送消息来源区分「插件回复」与「AI 回复」：
+    - 引用插件回复（Steam 卡片、命令结果等）时不把随引用自动附带的 @ 当作唤醒，
+      仅显式昵称等意图仍可唤醒（CHAT_WAKE_REPLY_TARGETS=all 恢复旧行为）；
+    - 引用 AI 回复时按 CHAT_WAKE_REPLY_ENABLED 决定是否唤醒；
+    - 来源未知（进程重启后查不到登记）按 CHAT_REPLY_WAKE_UNKNOWN 处理，默认保持旧行为。
 """
 
 from __future__ import annotations
@@ -12,8 +18,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from plugins import bot_messages
 from plugins.protocol import receive
-from plugins.protocol.media import event_segments, image_segments, reply_segments
+from plugins.protocol.media import (
+    event_segments,
+    image_segments,
+    reply_message_id,
+    reply_segments,
+)
 
 from .config import ChatConfig
 from .context import extract_image_urls
@@ -155,6 +167,15 @@ def _is_reply_to_bot(event: Any) -> bool:
     return _reply_sender_id(event) == self_id
 
 
+def _reply_source(event: Any, received: Any) -> str | None:
+    """查询被引用机器人消息的来源（plugin / chat）；未知返回 None。"""
+    message_id = reply_message_id(event)
+    if message_id is None:
+        return None
+    chat_key = f"{received.chat.scene}:{received.chat.peer_id}"
+    return bot_messages.lookup_source(chat_key, message_id)
+
+
 def _starts_with_nickname(event: Any, nicknames: set[str]) -> bool:
     """判断原始消息是否以配置的机器人昵称开头。"""
     if not nicknames:
@@ -198,6 +219,14 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
 
     is_tome = getattr(event, "is_tome", None)
     segments = _segments(event)
+    is_reply_to_bot = _is_reply_to_bot(event)
+    reply_source = _reply_source(event, received) if is_reply_to_bot else None
+    plugin_reply = is_reply_to_bot and reply_source == bot_messages.SOURCE_PLUGIN
+    unknown_reply = is_reply_to_bot and reply_source is None
+    ignore_plugin_reply = (
+        plugin_reply and config.wake_reply_targets != "all"
+    ) or (unknown_reply and config.reply_wake_unknown == "ignore")
+
     # 优先使用原始消息段判断 @；只有适配器未保留原始消息段时才回退 is_tome。
     at_wake = config.wake_at_enabled and (
         _has_at_bot(event)
@@ -207,11 +236,18 @@ def eligible_for_chat(event: Any, config: ChatConfig) -> bool:
             and bool(is_tome())
         )
     )
+    # 引用插件回复时，QQ/NapCat 会随引用自动附带 @bot 段，不视为显式唤醒。
+    if ignore_plugin_reply:
+        at_wake = False
     # 昵称唤醒不依赖适配器的 to_me（部分适配器不会为昵称开头设置 to_me）。
     name_wake = config.wake_name_enabled and _starts_with_nickname(
         event, _configured_nicknames()
     )
-    reply_wake = config.wake_reply_enabled and _is_reply_to_bot(event)
+    reply_wake = (
+        config.wake_reply_enabled
+        and is_reply_to_bot
+        and not ignore_plugin_reply
+    )
     if not (at_wake or name_wake or reply_wake):
         return False
 

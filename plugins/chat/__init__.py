@@ -30,6 +30,7 @@ from nonebot import on_message
 from nonebot.adapters import Event
 from nonebot.log import logger
 
+from plugins.bot_messages import SOURCE_CHAT
 from plugins.message_reaction import reaction_cleanup
 from plugins.protocol import (
     FileAttachment,
@@ -160,6 +161,7 @@ async def handle_chat(bot, event: Event) -> None:
                 f"问题太长，请控制在 {config.max_input} 个字符以内。",
                 matcher=chat_fallback,
                 finish=True,
+                source=SOURCE_CHAT,
             )
             return
 
@@ -171,6 +173,7 @@ async def handle_chat(bot, event: Event) -> None:
                 f"⏳ 发言太快，请 {math.ceil(remaining)} 秒后再试。",
                 matcher=chat_fallback,
                 finish=True,
+                source=SOURCE_CHAT,
             )
             return
 
@@ -372,6 +375,7 @@ async def handle_chat(bot, event: Event) -> None:
                     image(raw=rendered),
                     matcher=chat_fallback,
                     finish=not generated_files,
+                    source=SOURCE_CHAT,
                 )
                 if generated_files:
                     ok = await _send_generated_files(
@@ -381,6 +385,7 @@ async def handle_chat(bot, event: Event) -> None:
                         await send(
                             text("文件发送失败，请稍后重试。"),
                             matcher=chat_fallback,
+                            source=SOURCE_CHAT,
                         )
                 return
 
@@ -390,12 +395,14 @@ async def handle_chat(bot, event: Event) -> None:
                     markdown(reply_text),
                     matcher=chat_fallback,
                     finish=not generated_files,
+                    source=SOURCE_CHAT,
                 )
             except SendError:
                 await send(
                     text(reply_text),
                     matcher=chat_fallback,
                     finish=not generated_files,
+                    source=SOURCE_CHAT,
                 )
             if generated_files:
                 ok = await _send_generated_files(generated_files, chat_ref, bot)
@@ -403,6 +410,7 @@ async def handle_chat(bot, event: Event) -> None:
                     await send(
                         text("文件发送失败，请稍后重试。"),
                         matcher=chat_fallback,
+                        source=SOURCE_CHAT,
                     )
             return
 
@@ -413,13 +421,19 @@ async def handle_chat(bot, event: Event) -> None:
             if reply_text or index > 0:
                 message += text("\n")
             message += image(raw=data)
-        await send(message, matcher=chat_fallback, finish=not generated_files)
+        await send(
+            message,
+            matcher=chat_fallback,
+            finish=not generated_files,
+            source=SOURCE_CHAT,
+        )
         if generated_files:
             ok = await _send_generated_files(generated_files, chat_ref, bot)
             if not ok:
                 await send(
                     text("文件发送失败，请稍后重试。"),
                     matcher=chat_fallback,
+                    source=SOURCE_CHAT,
                 )
     finally:
         if cleanup:

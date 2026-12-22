@@ -419,6 +419,7 @@ python scripts/fix_curator_db.py
   - `CHAT_WAKE_NAME_ENABLED=true`：消息以 `NICKNAME` 中配置的昵称开头（如 `小狐 这个游戏多少钱`）
   - `CHAT_WAKE_REPLY_ENABLED=true`：引用回复机器人自己发送的消息（仍需有文本内容）
 - 默认仅回复机器人消息（不 `@`、不带昵称）不会触发；开启 `CHAT_WAKE_REPLY_ENABLED` 后才支持
+- 引用唤醒会区分机器人消息来源：引用插件回复（Steam 卡片、命令结果等）时不把随引用自动附带的 `@` 当作唤醒，仅显式昵称等意图仍可唤醒；引用 AI 回复时按 `CHAT_WAKE_REPLY_ENABLED` 生效。`CHAT_WAKE_REPLY_TARGETS=all` 可恢复旧行为；进程重启后来源未知时按 `CHAT_REPLY_WAKE_UNKNOWN` 处理（默认 `legacy` 旧行为，`ignore` 则不唤醒）
 - 按群维护多轮上下文，独立存储于 `data/db/chat.db`（不依赖业务数据库）
 - 同一群并发请求串行处理，调用失败时回复统一错误提示
 - **默认关闭**，需在 `.env` 中设置 `CHAT_ENABLED=true` 并配置 API
@@ -442,6 +443,8 @@ python scripts/fix_curator_db.py
 | `CHAT_WAKE_AT_ENABLED` | `false` | 群聊 `@机器人` 唤醒 |
 | `CHAT_WAKE_NAME_ENABLED` | `false` | 群聊以 `NICKNAME` 中的昵称开头唤醒 |
 | `CHAT_WAKE_REPLY_ENABLED` | `false` | 群聊引用回复机器人消息时唤醒（仍需有文本内容） |
+| `CHAT_WAKE_REPLY_TARGETS` | `ai` | 引用唤醒目标：`ai` 仅 AI 回复（插件回复不唤醒）/ `all` 全部机器人消息（旧行为） |
+| `CHAT_REPLY_WAKE_UNKNOWN` | `legacy` | 引用来源未知（如重启后）：`legacy` 按旧行为触发 / `ignore` 不唤醒 |
 | `CHAT_API_BASE` | `https://api.openai.com/v1` | OpenAI-compatible API 地址 |
 | `CHAT_API_KEY` | — | API Key（启用时必填） |
 | `CHAT_MODEL` | `gpt-4o-mini` | 模型名 |
