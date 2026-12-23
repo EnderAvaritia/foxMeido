@@ -426,6 +426,7 @@ python scripts/fix_curator_db.py
 - 若同时启用 AI 生图（`PAINT_ENABLED=true` 且配置完整），对话模型可通过 `generate_image` 工具在回复中直接发图（需要模型支持 function calling）
 - 默认向模型提供 Steam 只读工具：`steam_search_games`（搜索游戏）、`steam_game_detail`（游戏详情）、`steam_region_price`（多区域价格）；可用 `CHAT_STEAM_TOOLS_ENABLED=false` 关闭
 - 同时开启消息归档（`MESSAGE_ARCHIVE_ENABLED=true`）时，向模型提供当前会话的归档只读工具：`chat_read_messages`（按日期读取，默认今天，可按昵称/QQ 过滤）、`chat_search_messages`（关键词搜索）、`chat_get_message`（按 `message_id` 查发送者、内容与图片数量）、`chat_get_message_image`（读取某条历史消息中的图片并作为多模态输入交给模型查看）；可用 `CHAT_ARCHIVE_TOOLS_ENABLED=false` 关闭。工具只能访问当前群聊/私聊，不能跨会话查询。归档会保存消息的原始消息段（图片消息记录为 `[图片]` 并保留图片段），便于之后按消息 ID 找回图片
+- 支持本地网页抓取与联网搜索（按意图按需暴露，闲聊轮不携带 web 工具 schema）：`web_fetch` 可读取公网 `http(s)` 页面正文，或读取 GitHub 仓库（`https://github.com/owner/repo`、`github:owner/repo`、`owner/repo`），带 SSRF 校验、重定向逐跳校验、大小/字符截断；`web_search` 按 `SEARCH_PROVIDERS` 配置的 provider 链（`tavily` / `bocha` / `searxng` / `duckduckgo`）顺序搜索并自动降级，带失败熔断与短时缓存。`web_fetch` 不依赖搜索 API；`web_search` 未配置 provider 时不注册。详见下方「Web 工具（AI 对话联网）」
 - 回复消息时会自动附带被引用消息的文本摘要；设置 `CHAT_VISION_ENABLED=true` 后，当前消息及引用消息中的公网图片会经安全校验后作为多模态输入发送给模型（需模型支持图片输入）。引用回复历史图片消息时，会从适配器 Reply、归档原始消息段或平台 `get_msg`/`get_message` 回源取图，链接失效时通过 `get_image` / `get_resource_temp_url` 刷新；未引用但文本像是在追问近期图片（如“看看刚才那张图”“这张图是什么”“小喵，描述一下我刚刚发的图”“翻译一下图上的文字”“评价一下刚才那张照片”）时，会在开启消息归档的前提下找回同一发送者 5 分钟内最近一条带图片的消息；也可通过 `chat_get_message_image` 按消息 ID 查看任意归档历史图片
 - 支持读取用户发送的文件：开启 `CHAT_FILE_ENABLED=true`（默认开启）后，当前消息或引用消息中的 `file` 段会通过消息直链或平台接口（Milky `get_group_file_download_url` / `get_private_file_download_url`，OneBot `get_file` / `get_group_file_url` / `get_private_file_url`）下载并在内存中提取文本，支持常见文本/代码文件、DOCX，安装 `pypdf` 后可读取 PDF；单条消息最多读取 `CHAT_FILE_MAX_FILES` 个文件、单文件不超过 `CHAT_FILE_MAX_BYTES`，注入模型的总字符数不超过 `CHAT_FILE_MAX_CHARS`（默认 12000，超出截断）。文件正文只进入当轮模型输入，对话历史仅记录 `[附带 N 个文件: ...]` 摘要；纯文件消息配合 `@机器人` 也可唤醒对话。若文件先单独发出、随后再 `@机器人` 追问“看看刚才的文件”（开启 `MESSAGE_ARCHIVE_ENABLED=true` 时），会像近期图片追问一样，从归档找回同一发送者 5 分钟内最近一条带文件的消息。二进制文件或不支持的格式会告知模型无法读取，不会下载到磁盘保存
 - 支持让 AI 生成文件并发送到 QQ：开启 `CHAT_FILE_SEND_ENABLED=true`（默认开启）后，对话模型可使用 `chat_send_file` 工具创建 `.py` / `.txt` / `.md` / `.json` 等文本文件，由协议层通过 OneBot `upload_group_file` / `upload_private_file`（优先 `base64://` 直传，兼容 NapCat 运行在 Docker/其他主机；实现不支持时回退本地临时文件并在发送后清理）或 Milky `upload_group_file` / `upload_private_file` 上传。例如“写个 Python 脚本并把文件发我”。只能发送文本类扩展名，单个文件不超过 `CHAT_FILE_SEND_MAX_BYTES`（默认 256 KiB）
@@ -463,6 +464,9 @@ python scripts/fix_curator_db.py
 | `CHAT_TOOL_TIMEOUT_SECONDS` | `30` | 单个工具调用超时秒数 |
 | `CHAT_STEAM_TOOLS_ENABLED` | `true` | 是否向模型提供 Steam 只读工具 |
 | `CHAT_ARCHIVE_TOOLS_ENABLED` | `true` | 是否向模型提供消息归档只读工具（需开启 `MESSAGE_ARCHIVE_ENABLED`） |
+| `CHAT_WEB_TOOLS_ENABLED` | `true` | 是否按意图向模型提供 web 工具（`web_fetch` / `web_search`） |
+| `CHAT_WEB_FETCH_ENABLED` | `true` | 是否提供本地 `web_fetch` 网页抓取工具 |
+| `CHAT_WEB_SEARCH_ENABLED` | `true` | 是否提供 `web_search` 工具（需配置 `SEARCH_PROVIDERS`） |
 | `CHAT_MARKDOWN_ENABLED` | `false` | AI 纯文本回复尝试使用原生 Markdown（Milky 生效；其他协议/失败时降级纯文本） |
 | `CHAT_MARKDOWN_IMAGE_ENABLED` | `false` | 仅长文/表格/代码块的 AI 回复用 Playwright 渲染为图片发送（含链接回复保留原文；失败回退原生 Markdown / 纯文本） |
 | `CHAT_MARKDOWN_IMAGE_MIN_CHARS` | `800` | 长文转图片的最小字符数（超过该值才转图） |
@@ -491,6 +495,50 @@ python scripts/fix_curator_db.py
 | `CHAT_TOOL_SUPPORTS_VISION` | `false` | 工具模型是否支持图片输入 |
 | `CHAT_ALLOW_GROUPS` | — | 允许使用的群号，逗号分隔（留空 = 所有群） |
 | `CHAT_DB_PATH` | `data/db/chat.db` | 对话历史 SQLite 路径 |
+
+### Web 工具（AI 对话联网，可选）
+
+AI 对话可按意图按需获得两个只读工具（闲聊轮不暴露，避免每轮携带工具 schema 的固定 token 开销）：
+
+- `web_fetch`：本地抓取公网 `http(s)` 页面正文，或读取 GitHub 仓库（`https://github.com/owner/repo`、`github:owner/repo`、`owner/repo`）。带 SSRF 校验、重定向逐跳校验、下载大小上限与正文截断（默认 3500 字符），不依赖任何搜索 API。
+- `web_search`：按 `SEARCH_PROVIDERS` 配置的 provider 链顺序搜索，失败自动切换下一个 provider，并带连续失败熔断与短时结果缓存。仅当配置了可用 provider 时才会注册该工具。
+
+触发条件（本地规则预筛）：消息包含 `http(s)` 链接 / `github:owner/repo` / 带仓库上下文的 `owner/repo` / 明确的读页意图时暴露 `web_fetch`；包含明确搜索词（如“搜一下”“上网查”“最新消息”“官网”等）时暴露 `web_search`。
+
+搜索 provider：
+
+| provider | 配置 | 说明 |
+|----------|------|------|
+| `tavily` | `TAVILY_API_KEY`（可选 `TAVILY_API_BASE`，默认 `https://api.tavily.com`） | Tavily Search API（`POST /search`） |
+| `bocha` | `BOCHA_API_KEY`（可选 `BOCHA_API_BASE`，默认 `https://api.bocha.cn`） | 博查 Web Search API（`POST /v1/web-search`） |
+| `searxng` | `SEARXNG_BASE_URL`（可选 `SEARXNG_LANGUAGE`，默认 `zh-CN`） | 自建 SearXNG，需在 `settings.yml` 的 `search.formats` 中启用 `json` |
+| `duckduckgo` | 无 | DuckDuckGo HTML 页面解析，免 key，可能触发验证码/风控，建议作为最后一级 |
+
+`web_fetch` 与搜索请求均遵守 `HTTP_PROXY` / `HTTPS_PROXY`。可用 `python scripts/web_probe.py [关键词]`（或加 `--fetch URL`）探测当前环境下各 provider 的可用性与延迟。
+
+**配置（`.env`）：**
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `CHAT_WEB_TOOLS_ENABLED` | `true` | web 工具总开关 |
+| `CHAT_WEB_FETCH_ENABLED` | `true` | 是否提供 `web_fetch` |
+| `CHAT_WEB_SEARCH_ENABLED` | `true` | 是否提供 `web_search` |
+| `SEARCH_PROVIDERS` | — | 搜索 provider 链，按顺序尝试：`tavily,bocha,searxng,duckduckgo`；留空 = 不启用搜索 |
+| `SEARCH_TIMEOUT_SECONDS` | `10` | 单个 provider 请求超时秒数 |
+| `SEARCH_TOTAL_TIMEOUT_SECONDS` | `20` | 整条搜索链总超时秒数 |
+| `SEARCH_MAX_RESULTS` | `5` | 默认返回结果数（1-10） |
+| `SEARCH_CACHE_TTL_SECONDS` | `300` | 相同查询缓存秒数（0 关闭） |
+| `SEARCH_FAILURE_THRESHOLD` | `3` | 连续失败多少次后熔断该 provider |
+| `SEARCH_COOLDOWN_SECONDS` | `60` | 熔断冷却秒数 |
+| `WEB_FETCH_TIMEOUT_SECONDS` | `15` | 单次抓取超时秒数 |
+| `WEB_FETCH_MAX_BYTES` | `5242880` | 单页最大下载字节数（默认 5 MiB） |
+| `WEB_FETCH_MAX_CHARS` | `3500` | 返回给模型的正文最大字符数（上限 3500） |
+| `WEB_FETCH_MAX_REDIRECTS` | `4` | 最大重定向跳数 |
+| `WEB_FETCH_USER_AGENT` | 浏览器 UA | 抓取用 User-Agent |
+| `GITHUB_TOKEN` | — | 可选 GitHub Token（提高 GitHub API 速率限制） |
+| `TAVILY_API_KEY` / `TAVILY_API_BASE` | — / `https://api.tavily.com` | Tavily 搜索配置 |
+| `BOCHA_API_KEY` / `BOCHA_API_BASE` | — / `https://api.bocha.cn` | 博查搜索配置 |
+| `SEARXNG_BASE_URL` / `SEARXNG_LANGUAGE` | — / `zh-CN` | SearXNG 配置 |
 
 ### AI 生图（可选，默认关闭）
 
@@ -679,7 +727,8 @@ foxMeido/
 │   ├── steam_curator_views.py  # 刷鉴赏家评测浏览量
 │   ├── steam_store_api.md      # Steam Store API 参考（appdetails / 多区比价用）
 │   ├── steam_reviews.md         # steam_reviews.py 使用说明
-│   └── steam_reviews.py        # 提取 Steam 用户评测中的鉴赏家链接 → [`doc`](scripts/steam_reviews.md)
+│   ├── steam_reviews.py        # 提取 Steam 用户评测中的鉴赏家链接 → [`doc`](scripts/steam_reviews.md)
+│   └── web_probe.py            # 探测搜索 provider / 网页抓取在当前环境的可用性与延迟
 ├── data/                 # 运行时数据（gitignore）
 │   ├── cookies/          #   Playwright cookie 文件
 │   │   └── steam_playwright.json.example  #   cookie 格式模板
@@ -730,8 +779,15 @@ foxMeido/
     │   ├── limits.py     #   冷却、会话锁与并发限制
     │   ├── tools.py      #   工具注册表、校验与超时
     │   ├── store.py      #   会话历史存储（独立 SQLite）
-    │   ├── llm.py        #   OpenAI-compatible 调用、生图/Steam 工具与回复生成
+    │   ├── llm.py        #   OpenAI-compatible 调用、生图/Steam/web 工具与回复生成
     │   └── markdown_image.py # Markdown 转安全 HTML 并用 Playwright 截图发送
+    ├── web/              # AI 对话 web 工具（本地抓取 + 可插拔搜索）
+    │   ├── __init__.py   #   包导出
+    │   ├── config.py     #   Web 工具配置读取（开关、超时、provider key）
+    │   ├── fetch.py      #   本地网页抓取（SSRF / 重定向校验 / 截断 / GitHub 特判）
+    │   ├── intent.py     #   按用户消息意图判断是否暴露 web_fetch / web_search
+    │   ├── search.py     #   搜索 provider 链（tavily/bocha/searxng/duckduckgo）+ 熔断 + 缓存
+    │   └── tools.py      #   web_fetch / web_search 工具注册与格式化
     ├── paint/            # AI 生图（默认关闭，paint / 画图 / 绘画 命令 + 对话工具）
     │   ├── __init__.py   #   paint 命令入口
     │   ├── config.py     #   配置读取
