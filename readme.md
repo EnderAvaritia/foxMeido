@@ -392,7 +392,7 @@ python scripts/fix_curator_db.py
 >
 > **权限：** `update` / `pull` / `reload` 命令仅允许 `UPDATE_ALLOW_USERS`（QQ 号）或 `UPDATE_ALLOW_GROUPS`（群号，群内任意成员）白名单中的用户触发，NoneBot `SUPERUSERS` 不再自动放行；两项均留空时任何人均不可触发。`update` 默认会强制对齐远端并丢弃本地改动，配置群白名单前请评估风险。
 >
-> **手动重启：** `reload` 命令不拉取代码，仅重启机器人以重新加载插件/配置：配置了 `GIT_AUTO_PULL_RESTART_CMD` 时先执行该命令再退出；`GIT_AUTO_PULL_FORCE_EXIT=true` 时按主动退出逻辑重启；默认则通过触发 NoneBot 文件监听自动重载（不修改文件内容）。
+> **手动重启：** `reload` 命令不拉取代码，仅重启机器人以重新加载插件/配置：配置了 `GIT_AUTO_PULL_RESTART_CMD` 时先执行该命令再退出；`GIT_AUTO_PULL_FORCE_EXIT=true` 时按主动退出逻辑重启；默认则通过触发 NoneBot 文件监听自动重载（不修改文件内容）。重启前同样会写入 `.lock` 标记，重启完成后向触发会话补发「✅ 重启完成！用时 N 秒」提示（与 `update` 同一套恢复机制，只是不附带提交列表）。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|

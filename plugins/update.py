@@ -6,7 +6,7 @@ update.py - 自动拉取仓库更新插件
 命令：
   update              — 手动触发更新（纯镜像：丢弃本地改动，对齐远端）
   update safe         — 保留本地更改：有未提交改动时拒绝更新（旧默认行为）
-  reload              — 重启机器人（不拉取代码；权限同 update）
+  reload              — 重启机器人（不拉取代码；权限同 update；重启完成后补发通知）
 
 配置（.env）：
   GIT_AUTO_PULL_ENABLED=false          # 是否启用自动检查（默认 false）
@@ -404,15 +404,20 @@ def writeUpdateLock(
     trigger_user_id: int | None = None,
     trigger_adapter: str | None = None,
     trigger_self_id: str | None = None,
+    kind: str = "update",
 ) -> None:
     """在退出前把更新状态落盘，重启后 on_bot_connect 会补发通知。
 
     trigger_group_id / trigger_user_id 记录触发来源：群聊触发记群号，
-    私聊触发记用户 QQ，重启后据此补发更新完成通知，保证触发者一定能
+    私聊触发记用户 QQ，重启后据此补发完成通知，保证触发者一定能
     收到结果。trigger_adapter / trigger_self_id 记录触发时的协议端，
     避免多协议环境下由错误的 Bot 补发。
+
+    kind 区分触发来源：``update`` 拉取更新后重启，``reload`` 仅手动重启；
+    重启后的通知文案不同（reload 不含提交列表）。
     """
     payload = {
+        "kind": kind,
         "start_time": time.time(),
         "old_head": old_head,
         "trigger_group_id": trigger_group_id,
@@ -439,6 +444,7 @@ async def onBotConnect(bot) -> None:
         return
     try:
         payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        kind = str(payload.get("kind") or "update")
         start_time = float(payload.get("start_time") or 0)
         old_head = str(payload.get("old_head") or "")
         group_id = payload.get("trigger_group_id")
@@ -463,10 +469,13 @@ async def onBotConnect(bot) -> None:
             return
 
         elapsed = int(time.time() - start_time) if start_time else 0
-        commits = await asyncio.to_thread(
-            lambda: getCommitLog(old_head, getCurrentHead())
-        )
-        message = f"✅ 更新完成！用时 {elapsed} 秒\n{commits}"
+        if kind == "reload":
+            message = f"✅ 重启完成！用时 {elapsed} 秒"
+        else:
+            commits = await asyncio.to_thread(
+                lambda: getCommitLog(old_head, getCurrentHead())
+            )
+            message = f"✅ 更新完成！用时 {elapsed} 秒\n{commits}"
 
         if group_id:
             sent = await sendToGroup(
@@ -756,6 +765,16 @@ async def handleReload(bot, event):
 
     cleanup = await reaction_cleanup(bot, event)
     try:
+        # 先落盘重启标记：重启完成后 onBotConnect 据此补发「重启完成」通知，
+        # 与 update 走同一套 .lock 恢复机制（kind=reload 不拉提交列表）。
+        writeUpdateLock(
+            old_head="",
+            trigger_group_id=event_group_id(event),
+            trigger_user_id=event_user_id(event),
+            trigger_adapter=bot.adapter.get_name(),
+            trigger_self_id=str(bot.self_id),
+            kind="reload",
+        )
         await _safeSend(reload_cmd, "🔄 正在重启机器人...")
         await _safeCleanup(cleanup)
         # 给消息 / 表情移除的发送留出缓冲，避免重启截断
