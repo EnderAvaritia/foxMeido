@@ -158,8 +158,13 @@ def build_tool_registry(
     *,
     session: str = "",
     config: ChatConfig | None = None,
+    intent_text: str | None = None,
 ) -> ToolRegistry:
-    """构建本次对话可用的工具注册表。"""
+    """构建本次对话可用的工具注册表。
+
+    ``intent_text`` 为 None 时注册全部工具（供工具执行路径使用）；
+    传入用户消息文本时，仅按意图暴露需要的 web 工具，避免闲聊轮携带多余 schema。
+    """
     timeout = config.tool_timeout_seconds if config is not None else 30.0
     registry = ToolRegistry(default_timeout=timeout)
 
@@ -201,6 +206,32 @@ def build_tool_registry(
         register_file_tools(registry, config)
     except Exception as exc:  # noqa: BLE001 - 文件发送工具注册失败不影响对话
         logger.warning("注册文件发送工具失败: {}: {}", type(exc).__name__, exc)
+
+    web_enabled = True if config is None else getattr(config, "web_tools_enabled", False)
+    if web_enabled:
+        try:
+            from plugins.web.config import get_web_config
+            from plugins.web.intent import detect_web_intent
+            from plugins.web.tools import register_web_tools
+
+            include_fetch = (
+                True if config is None else getattr(config, "web_fetch_enabled", False)
+            )
+            include_search = (
+                True if config is None else getattr(config, "web_search_enabled", False)
+            )
+            if intent_text is not None:
+                intent = detect_web_intent(intent_text)
+                include_fetch = include_fetch and intent.fetch
+                include_search = include_search and intent.search
+            register_web_tools(
+                registry,
+                config=get_web_config(),
+                include_fetch=include_fetch,
+                include_search=include_search,
+            )
+        except Exception as exc:  # noqa: BLE001 - web 工具注册失败不影响对话
+            logger.warning("注册 web 工具失败: {}: {}", type(exc).__name__, exc)
 
     return registry
 
@@ -397,8 +428,12 @@ async def generate_reply(
     messages: list[dict[str, Any]] = build_messages(config, history, user_content)
 
     effective_user_key = user_key or speaker or session
+    intent_text = f"{question}\n{quoted_text}" if quoted_text else question
     registry = build_tool_registry(
-        effective_user_key, session=session, config=config
+        effective_user_key,
+        session=session,
+        config=config,
+        intent_text=intent_text,
     )
     tools = registry.specs() if registry.has_tools() else None
 

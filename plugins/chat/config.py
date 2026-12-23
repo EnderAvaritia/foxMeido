@@ -26,6 +26,9 @@ config.py - AI 对话配置
     CHAT_TOOL_TIMEOUT_SECONDS 单个工具调用超时秒数（默认 30）
     CHAT_STEAM_TOOLS_ENABLED 是否向模型暴露 Steam 只读工具（默认 true）
     CHAT_ARCHIVE_TOOLS_ENABLED 是否向模型暴露消息归档只读工具（默认 true；需开启 MESSAGE_ARCHIVE_ENABLED）
+    CHAT_WEB_TOOLS_ENABLED 是否向模型暴露 web 工具（默认 true；按意图按需暴露）
+    CHAT_WEB_FETCH_ENABLED 是否提供 web_fetch 工具（默认 true）
+    CHAT_WEB_SEARCH_ENABLED 是否提供 web_search 工具（默认 true；需配置 SEARCH_PROVIDERS）
     CHAT_MARKDOWN_ENABLED 是否尝试以原生 Markdown 发送 AI 回复（默认 false，Milky 生效）
     CHAT_MARKDOWN_IMAGE_ENABLED 是否把 AI 回复的 Markdown 渲染为图片发送（默认 false）
     CHAT_MARKDOWN_IMAGE_MIN_CHARS 长文转图片的最小字符数（默认 800）
@@ -130,6 +133,9 @@ class ChatConfig:
     tool_timeout_seconds: float = 30.0
     steam_tools_enabled: bool = True
     archive_tools_enabled: bool = True
+    web_tools_enabled: bool = True
+    web_fetch_enabled: bool = True
+    web_search_enabled: bool = True
     markdown_enabled: bool = False
     markdown_image_enabled: bool = False
     markdown_image_min_chars: int = 800
@@ -438,6 +444,9 @@ def get_chat_config() -> ChatConfig:
         ),
         steam_tools_enabled=_env_bool("CHAT_STEAM_TOOLS_ENABLED", "true"),
         archive_tools_enabled=_env_bool("CHAT_ARCHIVE_TOOLS_ENABLED", "true"),
+        web_tools_enabled=_env_bool("CHAT_WEB_TOOLS_ENABLED", "true"),
+        web_fetch_enabled=_env_bool("CHAT_WEB_FETCH_ENABLED", "true"),
+        web_search_enabled=_env_bool("CHAT_WEB_SEARCH_ENABLED", "true"),
         markdown_enabled=_env_bool("CHAT_MARKDOWN_ENABLED", "false"),
         markdown_image_enabled=_env_bool("CHAT_MARKDOWN_IMAGE_ENABLED", "false"),
         markdown_image_min_chars=_int_env(
