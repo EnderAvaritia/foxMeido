@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -780,32 +781,50 @@ def _fetch_pending_with_requests_retry(
         return _fetch_pending_with_requests(url, refreshed)
 
 
+def _build_pending_session(url: str, cookie_str: str) -> requests.Session:
+    """创建带 Cookie 罐的 Session，Cookie 值来自解析后的 Cookie 头。
+
+    Steam 的鉴赏家后台会先 302 回同一 URL，同时用 Set-Cookie 轮换
+    ``steamCountry`` / ``browserid`` 等 Cookie。必须用 Cookie 罐（而非固定
+    ``Cookie`` 请求头），redirect 时才能带上更新后的 Cookie；否则第二次请求
+    会被重定向到公开鉴赏家页面，解析不到任何待处理游戏。
+    """
+    session = requests.Session()
+    domain = urlparse(url).hostname or "store.steampowered.com"
+    for name, value in ssr.parse_cookie_header(cookie_str).items():
+        session.cookies.set(name, value, domain=domain, path="/")
+    return session
+
+
 def _fetch_pending_with_requests(url: str, cookie_str: str) -> str:
-    """通过 requests 加载 pending 页面（使用静态 Cookie）。"""
+    """通过 requests 加载 pending 页面（带 Cookie 罐，自动接收 Set-Cookie）。"""
     proxies = get_proxies()
-    headers = {
+    session = _build_pending_session(url, cookie_str)
+    session.headers.update({
         "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) "
                        "Gecko/20100101 Firefox/150.0"),
         "Accept": "text/html, */*; q=0.01",
         "Accept-Language": "en-US,en;q=0.9",
         "X-Requested-With": "XMLHttpRequest",
         "Referer": url.replace("?ajax=1", ""),
-        "Cookie": cookie_str,
-    }
+    })
 
-    resp = requests.get(url, headers=headers, proxies=proxies, timeout=30,
-                        verify=not bool(proxies))
-    resp.raise_for_status()
+    try:
+        resp = session.get(url, proxies=proxies, timeout=30,
+                           verify=not bool(proxies))
+        resp.raise_for_status()
 
-    # 过期检测：检查响应是否包含登录页特征
-    text_lower = resp.text.lower()
-    if _is_login_page(text_lower):
-        raise CookieExpiredError(
-            "鉴赏家 Cookie 已过期（检测到登录页）。若已包含 steamRefresh_steam，"
-            "自动续期可能失败；请重新运行 python scripts/get_curator_cookies.py "
-            "获取新 Cookie")
+        # 过期检测：检查响应是否包含登录页特征
+        text_lower = resp.text.lower()
+        if _is_login_page(text_lower):
+            raise CookieExpiredError(
+                "鉴赏家 Cookie 已过期（检测到登录页）。若已包含 steamRefresh_steam，"
+                "自动续期可能失败；请重新运行 python scripts/get_curator_cookies.py "
+                "获取新 Cookie")
 
-    return resp.text
+        return resp.text
+    finally:
+        session.close()
 
 
 def _is_login_page(html_lower: str) -> bool:
